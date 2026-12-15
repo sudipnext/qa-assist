@@ -304,7 +304,9 @@ test("docs: flows are whole journeys; template documents after, restart, timeout
   const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
   const guide = readFileSync(path.join(here, "..", "docs", "GUIDE.md"), "utf8");
   const tpl = readFileSync(path.join(here, "..", "templates", "qa-assist", "flows", "_template.md"), "utf8");
-  for (const doc of [skill, guide, tpl]) assert.match(doc, /newest X|newest deck/);
+  const agents = readFileSync(path.join(here, "..", "templates", "qa-assist", "AGENTS.md"), "utf8");
+  for (const doc of [skill, guide, tpl, agents]) assert.match(doc, /newest X|newest deck/);
+  assert.match(agents, /Review the flow set first/);
   for (const key of ["after:", "restart: before", "timeout:"]) for (const doc of [guide, tpl]) assert.ok(doc.includes(key), key);
   assert.equal(parseFrontMatter(tpl).meta.after, undefined); // documented as comments, not set
 });
