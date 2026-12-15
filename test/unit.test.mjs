@@ -476,11 +476,11 @@ test("judgments: intent review (matches_spec) gates a pass", () => {
 
 test("docs: scripts follow the flow spec (traceability, intent before code, intent review)", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qa-assist/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["setup:", "drift", "matches_spec"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
   }
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md"]) {
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "templates/qa-assist/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["Auto (English)", "Intent before code", "header comment"]) assert.ok(doc.toLowerCase().includes(s.toLowerCase()), `${rel}: ${s}`);
   }
