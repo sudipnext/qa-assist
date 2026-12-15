@@ -147,6 +147,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
     QA_FLOW_ID: flow.id,
     QA_BASE_URL: config.app.baseUrl,
     QA_MODE: mode,
+    QA_FLOW_TIMEOUT: String(flow.timeout ?? config.flowTimeout),
     QA_VIEWPORT_WIDTH: String(config.browser.viewport?.width ?? 1366),
     QA_VIEWPORT_HEIGHT: String(config.browser.viewport?.height ?? 900),
     K6_BROWSER_HEADLESS: headed ? "false" : "true",

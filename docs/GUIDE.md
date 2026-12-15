@@ -88,12 +88,13 @@ qa-assist doctor
 | `app.baseUrl` | `http://localhost:3000` | where the app answers |
 | `app.start` | `npm run dev` / `docker compose up -d web` | run from the repo root when the app isn't already up; leave empty if you always start it yourself or test a deployed URL |
 | `app.stop` | `docker compose stop web` | only needed when `start` runs something in the background |
+| `app.restart` | `docker compose restart web` | optional: how flows with `restart: before` restart the app; empty = `app.stop` then `app.start` |
 | `app.healthPath` | `/api/health` | a cheap URL that answers once the app is ready |
 | `app.logs` | `docker compose logs --no-color --since 30m web` | its output is saved as `app.log` in each run, for triage |
 | `browser.headed` | `false` | `true` shows the browser window on every functional run; `run --headed` / `--headless` override it once. Load runs are always headless |
 | `maskSelectors` | `["#api-key-field"]` | extra fields to black out in screenshots (password and key-like inputs are masked already) |
 | `ignoreRequests` | `["/favicon.ico", "analytics"]` | failed requests to leave out of the evidence |
-| `flowTimeout` | `10m` | maximum time for one flow |
+| `flowTimeout` | `10m` | maximum time for one flow (a flow's own `timeout:` overrides it) |
 | `load` | `{ "vus": 5, "duration": "1m" }` | defaults for `run --load` |
 
 </details>
@@ -102,9 +103,9 @@ qa-assist doctor
 
 ## 3. Writing flows
 
-A flow is one Markdown file in `qa-assist/flows/`, describing **one user journey** in plain language.
-You own these files. The agent turns each into `qa-assist/scripts/<id>.k6.js` and keeps the script in sync
-whenever you edit the flow.
+A flow is one Markdown file in `qa-assist/flows/`, describing **one whole user journey**, start to
+finish, in plain language. You own these files. The agent turns each into `qa-assist/scripts/<id>.k6.js`
+and keeps the script in sync whenever you edit the flow.
 
 There are two ways to get one:
 
@@ -125,6 +126,9 @@ id: checkout                       # file name without .md; lowercase-and-dashes
 title: Guest can buy one item      # one line: what this flow proves
 tags: [core, payments]             # for running subsets: "QA only payments"
 requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the flow is skipped, not failed
+# after: [signup]                  # optional: run after these flows (see "Long journeys" below)
+# restart: before                  # optional: restart the app before this flow
+# timeout: 20m                     # optional: this flow's time limit (default flowTimeout)
 ---
 ## Steps
 1. Open the first product on /shop
@@ -150,8 +154,12 @@ requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the fl
 
 ### Rules of thumb
 
-- **One journey per flow, 3–8 steps.** "Sign up", "Checkout", "Invite a teammate" are separate flows.
-  Small flows fail in obvious places and rerun fast.
+- **One whole journey per flow.** If the steps belong to the same user task, or one part needs what
+  another creates (a project, an upload, saved settings), they are one flow: e.g. *set up the model →
+  prompt → outline → deck → check its slides → put a generated image into a slide → export PDF and PPTX
+  → check both files*. That proves the journey works end to end, and no flow has to go looking for "the
+  newest deck" an earlier flow left behind. Separate journeys ("Sign up", "Checkout", "Invite a
+  teammate") are separate flows.
 - **Write what a user sees, not selectors.** Say *Click "Save"*, not `#btn-primary-2`. The agent finds the
   selector in your source code. If something is tricky, add an optional `## Notes for the agent` section
   ("the Save button only appears after scrolling the modal").
@@ -164,15 +172,28 @@ requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the fl
   ones you run before a release).
 - **Negative cases are flows too:** *"Wrong password shows 'Wrong email or password' and stays on
   /login"*.
-- **Avoid flows that depend on each other.** Each flow starts in a fresh browser. If it needs a signed-in
-  user, sign in as its first step.
+- **Each flow starts in a fresh browser.** If it needs a signed-in user, sign in as its first step.
+
+### Long journeys: `after`, `restart`, `timeout`
+
+Split a journey only when it can't fit one time limit (raise `timeout:` first), and then chain the parts
+explicitly in the front matter:
+
+| Key | Example | What the runner does |
+|---|---|---|
+| `after` | `after: [deck-create]` | runs this flow after those flows (ties by id). If one of them failed, errored, timed out or was skipped, this flow is skipped with reason `after deck-create failed`. A cycle or an unknown id stops the run with a clear error |
+| `restart` | `restart: before` | restarts the app first with `app.restart`, or `app.stop` then `app.start`, and waits for `app.healthPath`; the summary records `restarted app before <id> (Ns)`. Use it to prove that what the journey saved survives a restart |
+| `timeout` | `timeout: 25m` | this flow's time limit, in the same format as `flowTimeout` (which it overrides) |
+
+`qa-assist flows` lists the flows in run order with these keys. `run --only <id>` runs just that flow,
+even if it's `after` another one; name the earlier flows too to run the whole chain.
 
 ### A good first set for most apps
 
 1. `smoke`: open the 5–10 most important pages; each loads with no error and no broken layout.
 2. `login`: sign in, see your name, sign out.
 3. Your **money path**: the one journey that must never break (checkout, create a project, generate a
-   report…).
+   report…), start to finish as one flow.
 4. A **settings** flow: change a setting, reload, and it's still saved.
 5. One **negative** flow: wrong password, or an empty required field.
 

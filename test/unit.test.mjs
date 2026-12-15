@@ -22,6 +22,8 @@ test("front matter", () => {
   const { meta, body } = parseFrontMatter("---\nid: a\ntags: [x, y]\ntitle: 'Hi'\n---\n## Steps\n");
   assert.deepEqual(meta, { id: "a", tags: ["x", "y"], title: "Hi" });
   assert.equal(body, "## Steps\n");
+  const c = parseFrontMatter("---\nafter: [deck]   # run after deck\ntitle: Fix issue #12\ntimeout: 25m # limit\n---\n").meta;
+  assert.deepEqual(c, { after: ["deck"], title: "Fix issue #12", timeout: "25m" });
 });
 
 test("flow states: missing, unstamped, ok, stale", () => {
@@ -275,4 +277,34 @@ test("per-flow front matter: timeout, restart, after", () => {
   assert.deepEqual(ids(orderFlows([deck, model])), ["model", "deck"]);
   writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\nrestart: after\ntimeout: 25 min\n---\nsteps");
   assert.throws(() => orderFlows(listFlows(qa)), (e) => /deck: restart: "after"/.test(e.message) && /deck: timeout: "25 min"/.test(e.message));
+});
+
+test("cli: flows lists in run order with after; a cycle exits 2", () => {
+  const repo = tmp();
+  const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+  assert.equal(cli(["init", "--dir", repo]).status, 0);
+  const flows = path.join(repo, "qa-assist", "flows");
+  writeFileSync(path.join(flows, "a-export.md"), "---\nid: a-export\nafter: [b-deck]\ntimeout: 20m\n---\n");
+  writeFileSync(path.join(flows, "b-deck.md"), "---\nid: b-deck\nrestart: before\n---\n");
+  const out = cli(["flows"]);
+  assert.equal(out.status, 0, out.stderr);
+  const lines = out.stdout.split("\n").filter((l) => /^[a-z]/.test(l));
+  assert.deepEqual(lines.map((l) => l.split(/\s+/)[0]), ["b-deck", "a-export"]);
+  assert.match(lines[0], /restart before/);
+  assert.match(lines[1], /after b-deck · timeout 20m/);
+  const json = JSON.parse(cli(["flows", "--json"]).stdout);
+  assert.deepEqual(json.map((f) => [f.id, f.after, f.restart, f.timeout]), [["b-deck", [], "before", null], ["a-export", ["b-deck"], null, "20m"]]);
+  writeFileSync(path.join(flows, "b-deck.md"), "---\nid: b-deck\nafter: [a-export]\n---\n");
+  const cyc = cli(["flows"]);
+  assert.equal(cyc.status, 2);
+  assert.match(cyc.stderr, /cycle through `after`: a-export → b-deck → a-export/);
+});
+
+test("docs: flows are whole journeys; template documents after, restart, timeout", () => {
+  const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
+  const guide = readFileSync(path.join(here, "..", "docs", "GUIDE.md"), "utf8");
+  const tpl = readFileSync(path.join(here, "..", "templates", "qa-assist", "flows", "_template.md"), "utf8");
+  for (const doc of [skill, guide, tpl]) assert.match(doc, /newest X|newest deck/);
+  for (const key of ["after:", "restart: before", "timeout:"]) for (const doc of [guide, tpl]) assert.ok(doc.includes(key), key);
+  assert.equal(parseFrontMatter(tpl).meta.after, undefined); // documented as comments, not set
 });

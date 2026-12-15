@@ -138,11 +138,11 @@ the URL, title, visible text, console errors, failed requests and timing. The fu
 |---|---|
 | `qa-assist init [--link-agents]` | create `qa-assist/` (config, playbook, runtime, flow template) |
 | `qa-assist new <id>` | new flow from the template |
-| `qa-assist flows` | flows and their script state: ok / missing-script / stale / unstamped |
+| `qa-assist flows` | flows in run order, their script state (ok / missing-script / stale / unstamped) and `after` / `restart` / `timeout` |
 | `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow |
 | `qa-assist discover [--json] [--ports 3000,8080]` | read-only: local ports that answer HTTP, with status, page title and server header |
 | `qa-assist doctor` | k6, browser, config, `.env.qa` key names (never values), app, flows |
-| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--skip-start] [--keep-app]` | start the app if needed, run every selected script (a failure doesn't stop the rest), collect evidence |
+| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), collect evidence |
 | `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
 | `qa-assist report [run-dir]` | validate the agent's `judgments.json`, rebuild `report.html` |
 | `qa-assist update` | refresh the files qa-assist owns in this repo |
@@ -157,6 +157,21 @@ run, and so does `QA_HEADED=1` / `QA_HEADED=0` in your shell or `.env.qa`. `--lo
 headless. Headed on Linux needs a display: `qa-assist doctor` warns when `DISPLAY` is unset, and on
 GNOME/Wayland it finds the Xwayland auth file (`/run/user/<uid>/.mutter-Xwaylandauth.*`) and passes it as
 `XAUTHORITY` when that isn't set.
+
+**End-to-end flows.** A flow is one whole user journey, start to finish (set up → create → check → export
+→ verify the files), not a chain of small flows that look for "the newest X" an earlier one left behind.
+When a journey can't fit one time limit, split it and chain the parts with front matter:
+
+```yaml
+after: [deck-create]   # run after these flows; skipped ("after deck-create failed") if one didn't pass
+restart: before        # restart the app before this flow (e.g. to prove saved settings survive it)
+timeout: 25m           # this flow's time limit; default qa.config.json flowTimeout
+```
+
+`run` orders flows by `after` (ties by id) and stops with a clear error on a cycle or an unknown id.
+`restart: before` uses `app.restart` from `qa.config.json` (e.g. `docker compose restart web`) or, when
+that's empty, `app.stop` then `app.start`; it waits for `app.healthPath` and records `restarted app before
+<id> (Ns)` in the run summary.
 
 ## A run dir
 

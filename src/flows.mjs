@@ -15,7 +15,7 @@ export function parseFrontMatter(text) {
   for (const line of m[1].split(/\r?\n/)) {
     const kv = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
     if (!kv) continue;
-    let v = kv[2].trim();
+    let v = kv[2].replace(/\s+#\s.*$/, "").trim(); // `key: value   # a comment`
     if (/^\[.*\]$/.test(v)) v = v.slice(1, -1).split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
     else v = v.replace(/^["']|["']$/g, "");
     meta[kv[1]] = v;
