@@ -25,10 +25,11 @@ export function cmdReport(argv) {
   return errors.length ? 2 : 0;
 }
 
-export function resolveRunDir(arg) {
-  if (arg) {
+/** A run dir from a path, `latest` or nothing (latest). `marker`: the file a usable run dir has. */
+export function resolveRunDir(arg, { marker = "results.json" } = {}) {
+  if (arg && arg !== "latest") {
     const p = path.resolve(arg);
-    if (!existsSync(path.join(p, "results.json"))) throw new UsageError(`${p} is not a run dir (no results.json)`);
+    if (!existsSync(path.join(p, marker))) throw new UsageError(`${p} is not a run dir (no ${marker})`);
     return p;
   }
   const qaDir = findQaDir();
@@ -40,7 +41,7 @@ export function resolveRunDir(arg) {
     const txt = latest + ".txt";
     if (existsSync(txt)) target = path.join(qaDir, "reports", "runs", readFileSync(txt, "utf8").trim());
   }
-  if (!target || !existsSync(path.join(target, "results.json"))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
+  if (!target || !existsSync(path.join(target, marker))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
   return target;
 }
 
@@ -58,6 +59,8 @@ export function validateJudgments(j, results, runDir) {
 
   if (results.gate.status === "failed" && (j.verdict === "pass" || j.verdict === "pass-with-issues"))
     errors.push(`verdict "${j.verdict}" not allowed: the gate failed (scripted checks are facts). Use "fail", or "inconclusive" when every failure is a test bug, environment or flaky`);
+  if (results.gate.status === "stopped" && (j.verdict === "pass" || j.verdict === "pass-with-issues"))
+    errors.push(`verdict "${j.verdict}" not allowed: a flow was stopped before it finished. Rerun it, or use "inconclusive"`);
   if (findings.some((f) => f.severity === "blocker") && j.verdict !== "fail") errors.push('a blocker finding requires verdict "fail"');
   if (j.verdict === "pass" && findings.some((f) => f.severity === "major")) errors.push('verdict "pass" with a major finding: use "pass-with-issues" or "fail"');
 
@@ -130,12 +133,12 @@ function html(r, j, { prevKeys, hasPrev, errors }) {
   const verdict = j?.verdict;
   const badge = verdict
     ? `<span class="pill big ${VERDICT_TONE[verdict]}">${VERDICT_LABEL[verdict]}</span>`
-    : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${r.gate.status === "passed" ? "Checks passed · not judged yet" : "Checks failed · not judged yet"}</span>`;
+    : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${r.gate.status === "passed" ? "Checks passed · not judged yet" : r.gate.status === "stopped" ? "Run stopped · not judged yet" : "Checks failed · not judged yet"}</span>`;
   const isNew = (f) => hasPrev && !prevKeys.has(findingKey(f));
 
   const card = (label, value, sub = "") => `<div class="metric"><div class="lbl">${label}</div><div class="val">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const metrics = [
-    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : ""}</span>`),
+    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}</span>`),
     j ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, "blocker · major · minor") : card("Findings", "–", "waiting for the agent"),
     r.diff
       ? card("Vs last run", `+${r.diff.newFailures.length}`, `new failures · <span class="t-ok">${r.diff.fixed.length} fixed</span>`)
@@ -159,7 +162,7 @@ ${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thu
     .map((f) => {
       const failedAt = f.steps.find((s) => s.status === "failed");
       const status =
-        f.status === "passed" ? `<span class="pill ok">Passed</span>` : f.status === "skipped" ? `<span class="pill neutral">Skipped</span>` : `<span class="pill bad">${failedAt ? `Failed at step ${failedAt.index}` : f.status === "error" ? "Error" : "Failed"}</span>`;
+        f.status === "passed" ? `<span class="pill ok">Passed</span>` : f.status === "skipped" ? `<span class="pill neutral">Skipped</span>` : f.status === "stopped" ? `<span class="pill neutral">Stopped</span>` : `<span class="pill bad">${failedAt ? `Failed at step ${failedAt.index}` : f.status === "error" ? "Error" : "Failed"}</span>`;
       const steps = f.steps
         .map((s) => {
           const sj = stepJ.get(`${f.id}#${s.index}`);

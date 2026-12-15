@@ -6,7 +6,8 @@ import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
 import { afterBlocker, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
-import { scrubDir } from "./scrub.mjs";
+import { clearK6Pid, clearRunFiles, flowLine, killTree, lineTail, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeK6Pid } from "./live.mjs";
+import { scrubDir, scrubText } from "./scrub.mjs";
 import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, resolveHeaded, secretValues, stamp, UsageError, which } from "./util.mjs";
 
 export const RUN_HELP = `qa-assist run [options]
@@ -19,6 +20,7 @@ export const RUN_HELP = `qa-assist run [options]
                       --load is always headless)
   --skip-start        don't start the app; fail if it isn't up
   --keep-app          leave the app running if qa-assist started it
+  --fail-fast         end each flow at its first failed step (soft steps too)
   --load              run the flows as a load test (no per-step screenshots)
   --vus <n>           load: virtual users (default qa.config.json load.vus)
   --duration <d>      load: e.g. 30s, 2m (default load.duration)
@@ -26,10 +28,14 @@ export const RUN_HELP = `qa-assist run [options]
 Flows run in \`after\` order (ties by id). A flow whose \`after\` flow didn't pass is skipped;
 \`--only\` runs just the named flows, so name the earlier ones too to run a whole chain.
 
-Exit: 0 all scripted checks passed, 1 a check failed, 2 usage/config, 3 app not reachable.`;
+While it runs: one line per finished step, <run>/live.md and <run>/live.jsonl stay current;
+\`qa-assist watch latest --follow\` follows it, \`qa-assist stop latest\` stops the running flow.
+
+Exit: 0 all scripted checks passed, 1 a check failed or a flow was stopped, 2 usage/config,
+3 app not reachable.`;
 
 export async function cmdRun(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
   if (args.help) return console.log(RUN_HELP), 0;
   if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
   const qaDir = findQaDir();
@@ -77,9 +83,17 @@ export async function cmdRun(argv) {
     k6: k6Version(),
     previousRun,
     restarts: [],
-    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, vus: args.vus ?? null, duration: args.duration ?? null },
+    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, failFast: !!args["fail-fast"], vus: args.vus ?? null, duration: args.duration ?? null },
   };
   console.log(`run dir: ${runDir}`);
+  const live = new LiveLog(runDir, { runId, secrets, total: flows.length });
+  const onSignal = (sig) => {
+    // k6 runs in its own process group (so `qa-assist stop` can end it with its browser); take it down with us.
+    if (currentK6) killTree(currentK6, "SIGTERM");
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   for (const f of flows) if (f.state === "stale" || f.state === "unstamped")
     console.log(c.yellow(`warning: ${f.id}: script is ${f.state} (flow spec changed or never stamped); regenerate it and run \`qa-assist stamp ${f.id}\``));
 
@@ -90,8 +104,9 @@ export async function cmdRun(argv) {
     app = await ensureApp(config, qaDir, runDir, { skipStart: args["skip-start"] });
     const browserPath = findBrowser(config);
     const outcomes = new Map(notRun.map((n) => [n.id, `not run: ${n.reason}`]));
-    for (const f of flows) {
-      const blocked = afterBlocker(f, outcomes);
+    for (const [i, f] of flows.entries()) {
+      live.flowBegin(f, i + 1);
+      const blocked = stopAllRequested(runDir) ? "run stopped (qa-assist stop --all)" : afterBlocker(f, outcomes);
       if (!blocked && f.restart === "before") {
         const r = await restartApp(config, qaDir, runDir, app, { flowId: f.id, log: (m) => console.log(c.dim(m)) });
         app = r.handle;
@@ -99,12 +114,12 @@ export async function cmdRun(argv) {
         run.restarts.push({ before: f.id, how: r.how, ms: r.ms, line });
         console.log(c.dim(`${line} with ${r.how}`));
       }
-      process.stdout.write(`${c.dim("▶")} ${f.id} … `);
-      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display });
+      console.log(`${c.dim("▶")} ${f.id}`);
+      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display, live });
       results.push(r);
       outcomes.set(f.id, r.status);
-      const label = { passed: c.green("passed"), failed: c.red("FAILED"), skipped: c.yellow("skipped"), error: c.red("ERROR") }[r.status] ?? r.status;
-      console.log(`${label} ${c.dim(`(${(r.ms / 1000).toFixed(1)}s)`)}${r.error ? `  ${c.dim(r.error.split("\n")[0].slice(0, 140))}` : ""}`);
+      live.flowResult(r);
+      console.log(scrubText(flowLine({ flow: f.id, status: r.status, ms: r.ms, error: r.error }), secrets).text);
     }
   } catch (e) {
     if (e.code === 3) {
@@ -114,22 +129,28 @@ export async function cmdRun(argv) {
   } finally {
     captureLogs(config, qaDir, runDir);
     if (!args["keep-app"]) stopApp(config, qaDir, app);
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
   }
 
   run.finishedAt = new Date().toISOString();
   run.durationMs = Date.now() - startedAt.getTime();
   const out = buildRunOutputs({ runDir, run, flows: results, notRun, appFailed: exitCode === 3, ignoreRequests: config.ignoreRequests });
+  live.runEnd(out.gate);
+  clearRunFiles(runDir);
   const scrub = scrubDir(runDir, secrets);
   if (scrub.redactions) console.log(c.yellow(`scrub: redacted ${scrub.redactions} secret occurrence(s) in ${scrub.files} file(s)`));
 
-  console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red("GATE FAILED")}  ${out.gate.passed} passed, ${out.gate.failed} failed, ${out.gate.skipped} skipped${notRun.length ? `, ${notRun.length} not run` : ""}`);
+  console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red(`GATE ${out.gate.status.toUpperCase()}`)}  ${out.gate.passed} passed, ${out.gate.failed} failed, ${out.gate.skipped} skipped${out.gate.stopped ? `, ${out.gate.stopped} stopped` : ""}${notRun.length ? `, ${notRun.length} not run` : ""}`);
   console.log(`report:  ${path.join(runDir, "report.html")}`);
   console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every step, then write judgments.json and run \`qa-assist report\`)`);
   if (exitCode) return exitCode;
   return out.gate.status === "passed" ? 0 : 1;
 }
 
-async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display }) {
+let currentK6 = null; // pid of the k6 running now, for the signal handler
+
+async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display, live }) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "qa-assist-"));
   const logFile = path.join(tmp, "k6.json.log");
   const k6Args = [
@@ -152,6 +173,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
     QA_VIEWPORT_HEIGHT: String(config.browser.viewport?.height ?? 900),
     K6_BROWSER_HEADLESS: headed ? "false" : "true",
   };
+  if (args["fail-fast"]) env.QA_FAIL_FAST = "1";
   if (headed && display) Object.assign(env, display.env); // e.g. an auto-detected Xwayland XAUTHORITY
   if (config.maskSelectors.length) env.QA_MASK_SELECTORS = config.maskSelectors.join("||");
   if (mode === "load") {
@@ -163,23 +185,45 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
 
   const timeoutMs = durationMs(flow.timeout ?? config.flowTimeout) + 120_000 + (mode === "load" ? durationMs(env.QA_DURATION ?? "1m") : 0);
   const started = Date.now();
+  // Live: tail k6's JSON log while it runs, so live.jsonl / live.md / stdout show each step as it ends.
+  const tail = lineTail(logFile);
+  const drain = (lines) => {
+    for (const line of lines) {
+      const ev = qaEventFromLogLine(line);
+      if (ev) live.event(ev);
+    }
+  };
   const { code, output, timedOut } = await new Promise((resolve) => {
-    const child = spawn("k6", k6Args, { cwd: path.dirname(flow.script), env, stdio: ["ignore", "pipe", "pipe"] });
+    // Own process group: `qa-assist stop` and timeouts end k6 together with the browser it launched.
+    const child = spawn("k6", k6Args, { cwd: path.dirname(flow.script), env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    currentK6 = child.pid;
+    if (child.pid) writeK6Pid(runDir, child.pid, flow.id);
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
+    const poll = setInterval(() => drain(tail.poll()), 250);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 10_000);
+      killTree(child.pid, "SIGTERM");
+      setTimeout(() => killTree(child.pid, "SIGKILL"), 10_000).unref();
     }, timeoutMs);
-    child.on("close", (code) => {
+    const done = (code) => {
       clearTimeout(timer);
+      clearInterval(poll);
+      drain(tail.flush());
+      currentK6 = null;
+      clearK6Pid(runDir);
       resolve({ code, output, timedOut });
+    };
+    child.on("error", (e) => {
+      output += `\n${e.message}`;
+      done(null);
     });
+    child.on("close", done);
   });
   const ms = Date.now() - started;
+  const stopped = takeStop(runDir, flow.id);
 
   // Parse k6's JSON log: QA_EVENT lines are our events; everything else is k6's own logging.
   const events = [];
@@ -244,7 +288,10 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
   const k6Errors = k6Lines.filter((l) => l.level === "error" || l.level === "fatal").map((l) => l.msg).slice(0, 20);
   let status;
   let error;
-  if (timedOut) {
+  if (stopped) {
+    status = "stopped";
+    error = `stopped by qa-assist stop${end ? "" : ` after ${events.filter((e) => e.type === "step").length} step(s)`}`;
+  } else if (timedOut) {
     status = "error";
     error = `k6 timed out after ${Math.round(timeoutMs / 1000)}s`;
   } else if (!end) {

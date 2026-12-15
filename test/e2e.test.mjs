@@ -49,6 +49,17 @@ test("init → run → judge → report", { skip: !ready && "k6 or Chrome not in
   assert.match(readFileSync(path.join(runDir, "summary.md"), "utf8"), /restarted app before relogin \(\d+s\)/);
   assert.equal(byId.login.steps.length, 4);
   for (const f of r.flows) for (const s of f.steps) assert.ok(existsSync(path.join(runDir, s.screenshot)), s.screenshot);
+  // Live watch: one stdout line per finished step, events in live.jsonl, cheap JPEG step screenshots.
+  assert.match(run.stdout, /✓ 01 sign in \d+\.\ds/);
+  assert.match(run.stdout, /✗ 02 open settings \d+\.\ds {2}expected element to be visible/);
+  const live = readFileSync(path.join(runDir, "live.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  for (const t of ["run-start", "flow-run", "flow-start", "step-start", "step-end", "flow-end", "flow-result", "run-end"]) assert.ok(live.some((e) => e.type === t), t);
+  assert.ok(!JSON.stringify(live).includes("Cookie"), "artifact cookies leaked into live.jsonl");
+  const shot = byId.login.steps[0].screenshot;
+  assert.match(shot, /^screens\/login\/01-.*\.jpg$/);
+  assert.deepEqual([...readFileSync(path.join(runDir, shot)).subarray(0, 2)], [0xff, 0xd8]);
+  assert.match(readFileSync(path.join(runDir, "live.md"), "utf8"), /finished · gate failed/);
+  assert.equal(qa("watch", "latest").status, 0);
   assert.ok(existsSync(path.join(runDir, "artifacts", "login", "export.csv")));
   assert.ok(r.network.some((n) => n.url.endsWith("/api/avatar.png") && n.status === 404));
   assert.ok(!r.network.some((n) => n.url.includes("favicon")));
@@ -65,4 +76,23 @@ test("init → run → judge → report", { skip: !ready && "k6 or Chrome not in
   assert.equal(rep.status, 0, rep.stdout);
   const html = readFileSync(path.join(runDir, "report.html"), "utf8");
   assert.ok(html.includes("Settings 404") && html.includes(">Fail<"));
+
+  // --fail-fast: a failed soft step ends the flow; without it the flow carries on.
+  writeFileSync(path.join(repo, "qa-assist", "flows", "soft.md"), "---\nid: soft\ntitle: Soft step\n---\n## Steps\n1. a soft check fails\n2. open home\n");
+  writeFileSync(path.join(repo, "qa-assist", "scripts", "soft.k6.js"), `import { flow, flowOptions, step, env } from "../lib/qa.js";
+export const options = flowOptions({ timeout: "1m" });
+export default flow("Soft step", async ({ page }) => {
+  await step("soft check", async () => { throw new Error("soft failure"); }, { soft: true, screenshot: false });
+  await step("open home", async () => { await page.goto(env.url("/")); });
+});
+`);
+  assert.equal(qa("stamp", "soft").status, 0);
+  const steps = (...flags) => {
+    const res = qa("run", "--only", "soft", ...flags);
+    assert.ok(res.status === 0 || res.status === 1, res.stdout + res.stderr);
+    const dir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
+    return JSON.parse(readFileSync(path.join(dir, "results.json"), "utf8")).flows[0].steps.map((s) => `${s.index}:${s.status}`);
+  };
+  assert.deepEqual(steps(), ["1:failed", "2:passed"]);
+  assert.deepEqual(steps("--fail-fast"), ["1:failed"]);
 });

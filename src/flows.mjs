@@ -162,6 +162,7 @@ export function afterBlocker(flow, outcomes) {
   for (const d of flow.after) {
     const s = outcomes.get(d);
     if (s === undefined || s === "passed") continue;
+    if (s === "stopped") return `after ${d} was stopped`;
     return `after ${d} failed` + (s === "failed" ? "" : s === "error" ? " (error)" : ` (${s})`);
   }
   return null;

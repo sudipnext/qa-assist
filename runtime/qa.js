@@ -8,21 +8,24 @@
 //       { expect: "Email + password form, no error banner" });
 //   });
 //
-// Each step: runs, then takes a masked screenshot and records URL, title, visible text, console
-// errors, failed requests and timing. Everything is emitted as `QA_EVENT {json}` log lines, which
-// the qa-assist runner turns into results.json. The runner, not this file, decides pass/fail.
+// Each step: runs, then takes a masked screenshot (viewport JPEG, written at once as
+// screens/<flow>/NN-<step>.jpg or NN-<step>-FAILED.jpg) and records URL, title, visible text,
+// console errors, failed requests and timing. Everything is emitted as `QA_EVENT {json}` log lines
+// (step-start when a step begins, step when it ends), which the qa-assist runner shows live and
+// turns into results.json. The runner, not this file, decides pass/fail.
 import { browser } from "k6/browser";
 import { check } from "k6";
 import encoding from "k6/encoding";
 import exec from "k6/execution";
 import http from "k6/http";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 const E = __ENV;
 const RUN_DIR = E.QA_RUN_DIR || ".";
 const FLOW_ID = E.QA_FLOW_ID || "flow";
 const MODE = E.QA_MODE === "load" ? "load" : "functional";
+const FAIL_FAST = E.QA_FAIL_FAST === "1"; // run --fail-fast: a failed soft step ends the flow too
 const TEXT_LIMIT = Number(E.QA_TEXT_LIMIT || 2000);
 const SECRET_WORDS = ["key", "token", "secret", "password", "passwd", "credential"];
 const SECRET_ATTRS = ["name", "id", "placeholder", "aria-label", "autocomplete"];
@@ -173,7 +176,7 @@ export function flow(title, fn, { viewport } = {}) {
       } else {
         status = "failed";
         error = errText(e);
-        await shot(state, "flow-error").catch(() => {});
+        await shot(state, "flow-error", { full: true, png: true }).catch(() => {});
       }
     } finally {
       emit("flow-end", { title, status, error, ms: Date.now() - started });
@@ -196,8 +199,8 @@ class QaStepFailed extends Error {
  * One user-visible action. Options:
  *   expect      what the screen should show afterwards, in plain words. The agent judges the
  *               screenshot against it; scripted assertions inside `fn` are what pass/fail the step.
- *   screenshot  true (default) | false | "viewport" (default is full page)
- *   soft        true: a failure is recorded but the flow continues
+ *   screenshot  true (default: the viewport) | false | "full" (the whole page)
+ *   soft        true: a failure is recorded but the flow continues (not with run --fail-fast)
  */
 export async function step(name, fn, opts = {}) {
   const s = current;
@@ -205,6 +208,7 @@ export async function step(name, fn, opts = {}) {
   const index = ++s.stepIndex;
   s.console = [];
   s.failed = [];
+  emit("step-start", { index, name, expect: opts.expect });
   const started = Date.now();
   let status = "passed";
   let error;
@@ -223,7 +227,7 @@ export async function step(name, fn, opts = {}) {
   await sleepMs(150);
   let screenshot;
   if (opts.screenshot !== false && MODE === "functional") {
-    screenshot = await shot(s, `${pad(index)}-${slug(name)}${status === "failed" ? "-FAILED" : ""}`, opts.screenshot === "viewport").catch(
+    screenshot = await shot(s, `${pad(index)}-${slug(name)}${status === "failed" ? "-FAILED" : ""}`, { full: opts.screenshot === "full" }).catch(
       (e) => (console.warn(`screenshot failed: ${errText(e)}`), undefined),
     );
   }
@@ -241,7 +245,7 @@ export async function step(name, fn, opts = {}) {
     failedRequests: s.failed.slice(0, 30),
   });
   check(null, { [`step ${FLOW_ID} #${index} ${name}`]: () => status === "passed" });
-  if (status === "failed" && !opts.soft) throw new QaStepFailed(`step ${index} "${name}": ${error}`);
+  if (status === "failed" && (!opts.soft || FAIL_FAST)) throw new QaStepFailed(`step ${index} "${name}": ${error}`);
 }
 
 /** Extra evidence screenshot inside a step (e.g. a modal mid-way). Returns the run-dir-relative path. */
@@ -401,8 +405,9 @@ export const api = {
 
 // ---------------------------------------------------------------- internals
 
-async function shot(state, name, viewportOnly = false) {
-  const rel = `screens/${FLOW_ID}/${name}.png`;
+// Step screenshots are cheap by default (viewport, JPEG) so watching a run sees each one at once.
+async function shot(state, name, { full = false, png = false } = {}) {
+  const rel = `screens/${FLOW_ID}/${name}.${png ? "png" : "jpg"}`;
   const masked = await state.page
     .evaluate((sel) => {
       const els = Array.from(document.querySelectorAll(sel));
@@ -423,7 +428,7 @@ async function shot(state, name, viewportOnly = false) {
     }, MASK_SELECTOR)
     .catch(() => 0);
   try {
-    await state.page.screenshot({ path: `${RUN_DIR}/${rel}`, fullPage: !viewportOnly });
+    await state.page.screenshot({ path: `${RUN_DIR}/${rel}`, fullPage: full, ...(png ? { type: "png" } : { type: "jpeg", quality: 80 }) });
   } finally {
     if (masked) await state.page.evaluate(() => document.querySelectorAll("[data-qa-overlay]").forEach((d) => d.remove())).catch(() => {});
   }
