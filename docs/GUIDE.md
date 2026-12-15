@@ -14,14 +14,19 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 2. **Chrome or Chromium.** k6 finds Google Chrome automatically. For any other browser, set
    `browser.executablePath` in `qa.config.json` later.
 3. **Node 20+** (`node -v`).
-4. **The agent skill.** This teaches Claude Code, Codex and Hermes what "set up QA" and "start doing QA" mean:
+4. **qa-assist itself**, with no npm or npx needed:
 
    ```bash
-   npx -y github:sudipnext/qa-assist install-skill
+   curl -fsSL https://raw.githubusercontent.com/sudipnext/qa-assist/main/install.sh | sh
    ```
 
-   It copies the skill into `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills` and
-   `~/.agents/skills`, for each folder that exists. Restart the agent afterwards so it picks the skill up.
+   This clones the tool to `~/.qa-assist` and links a `qa-assist` command into `~/.local/bin`. That
+   command runs with Node ≥ 20, finding nvm installs too, or with Bun. It also installs the agent skill
+   into `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills` and `~/.agents/skills`, which teaches the
+   agents what "set up QA" and "start doing QA" mean. Restart your agent afterwards so it picks the skill
+   up. Check with `qa-assist --help`.
+
+   Prefer npx? Every `qa-assist …` command below also works as `npx -y github:sudipnext/qa-assist …`.
 
 ---
 
@@ -33,7 +38,7 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
    > Set up qa-assist in this repo
 
    The agent:
-   - runs `npx -y github:sudipnext/qa-assist init --link-agents`, which creates `qa-assist/` and adds a
+   - runs `qa-assist init --link-agents`, which creates `qa-assist/` and adds a
      one-line pointer to it in your `AGENTS.md` / `CLAUDE.md`;
    - reads your README, `package.json`, `docker-compose.yml` and Makefile to work out how the app starts.
      It fills in `qa-assist/qa.config.json`: base URL, start command, health page and where the logs are;
@@ -53,10 +58,10 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 <details><summary>Doing it by hand instead</summary>
 
 ```bash
-npx -y github:sudipnext/qa-assist init --link-agents
+qa-assist init --link-agents
 $EDITOR qa-assist/qa.config.json        # baseUrl, app.start, app.healthPath
 cp qa-assist/.env.qa.example qa-assist/.env.qa && $EDITOR qa-assist/.env.qa
-npx -y github:sudipnext/qa-assist doctor
+qa-assist doctor
 ```
 
 `qa.config.json` fields:
@@ -85,7 +90,7 @@ whenever you edit the flow.
 
 There are two ways to get one:
 
-- **Write it yourself:** `npx -y github:sudipnext/qa-assist new checkout` creates `flows/checkout.md`
+- **Write it yourself:** `qa-assist new checkout` creates `flows/checkout.md`
   from the template.
 - **Describe it in chat:**
 
@@ -209,9 +214,9 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
   next QA run.
 - **The agent learns things** about your app (slow pages, a tour popup to dismiss) and writes them in
   `qa-assist/NOTES.md`. Commit that file too.
-- **New qa-assist version:** `npx -y github:sudipnext/qa-assist update` refreshes `lib/qa.js` and
-  `AGENTS.md`. Your flows and scripts are left alone.
-- **CI:** `npx -y github:sudipnext/qa-assist run` exits `0` or `1` from the scripted checks alone, so CI
+- **New qa-assist version:** `qa-assist upgrade` updates the tool, then `qa-assist update` in a repo
+  refreshes its `lib/qa.js` and `AGENTS.md`. Your flows and scripts are left alone.
+- **CI:** `qa-assist run` exits `0` or `1` from the scripted checks alone, so CI
   can gate on it. Judging needs an agent, so do it locally or in an agent CI job.
 
 ## Troubleshooting

@@ -40,6 +40,13 @@ Creates <repo>/qa-assist/ (config, agent instructions, k6 runtime, flow template
     created.push("lib/qa.js");
   } else kept.push("lib/qa.js");
   writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
+  // Record how the agent should call the CLI: the installed launcher sets QA_ASSIST_CLI=qa-assist.
+  const cfgPath = path.join(qaDir, "qa.config.json");
+  if (process.env.QA_ASSIST_CLI && created.includes("qa.config.json")) {
+    const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+    cfg.cli = process.env.QA_ASSIST_CLI;
+    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+  }
 
   console.log(`${c.green("✓")} ${path.relative(process.cwd(), qaDir) || "."}/  (qa-assist ${PKG.version})`);
   for (const f of created) console.log(`  + ${f}`);
@@ -96,6 +103,21 @@ export function cmdUpdate(argv) {
   }
   writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
   console.log(`${c.green("✓")} qa-assist ${old} → ${PKG.version}`);
+  return 0;
+}
+
+// ---------------------------------------------------------------- upgrade
+
+export function cmdUpgrade(argv) {
+  const args = parseArgs(argv, { help: "bool" });
+  if (args.help) return console.log("qa-assist upgrade\n\nUpdate the installed tool (git pull in its folder), then run `qa-assist update` in each repo."), 0;
+  if (!existsSync(path.join(PKG_ROOT, ".git"))) {
+    console.log("this copy wasn't installed with install.sh; with npx you always get the latest version");
+    return 0;
+  }
+  execFileSync("git", ["-C", PKG_ROOT, "pull", "--ff-only"], { stdio: "inherit" });
+  const v = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).version;
+  console.log(`${c.green("✓")} qa-assist ${v} in ${PKG_ROOT}; run \`qa-assist update\` in each repo to refresh lib/qa.js and AGENTS.md`);
   return 0;
 }
 

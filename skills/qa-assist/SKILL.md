@@ -13,8 +13,9 @@ k6 scripts, run them with the `qa-assist` CLI, judge the screenshots and write t
 Look for `qa-assist/qa.config.json` from the repo root.
 
 - **Not there** and the user asked to set up QA (or to start QA): run
-  `npx -y github:sudipnext/qa-assist init --link-agents` from the repo root (`qa.config.json` → `cli` is already set to
-  that command prefix). `--link-agents` adds a one-line pointer in
+  `qa-assist init --link-agents` from the repo root. If `qa-assist` isn't on PATH, use
+  `npx -y github:sudipnext/qa-assist init --link-agents` instead. `init` records the right command prefix in
+  `qa-assist/qa.config.json` → `cli`. `--link-agents` adds a one-line pointer in
   the repo's `AGENTS.md` / `CLAUDE.md` so future sessions find the playbook; skip it if the user doesn't want
   those files touched.
 - **There**: go straight to step 2.

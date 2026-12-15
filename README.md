@@ -39,13 +39,17 @@ failed check green.
 
 Needs [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/) ≥ 1.0, Chrome or Chromium, and Node ≥ 20.
 
-Once per machine, install the agent skill (Claude Code, Codex, Hermes, `~/.agents`):
+Once per machine:
 
 ```bash
-npx -y github:sudipnext/qa-assist install-skill
+curl -fsSL https://raw.githubusercontent.com/sudipnext/qa-assist/main/install.sh | sh
 ```
 
-The package isn't on npm yet, so every command runs straight from GitHub with `npx -y github:sudipnext/qa-assist`.
+That clones the tool to `~/.qa-assist` and puts a `qa-assist` command in `~/.local/bin`. The command uses
+Node if it can find it (including nvm installs), otherwise Bun. It also installs the agent skill for
+Claude Code, Codex, Hermes and `~/.agents`. Update later with `qa-assist upgrade`.
+
+No install? Prefix any command with `npx -y github:sudipnext/qa-assist` instead of `qa-assist`.
 Step-by-step walkthrough, including how to write flows: [docs/GUIDE.md](docs/GUIDE.md).
 
 ## Use
@@ -55,7 +59,7 @@ works out how to start your app and fills in `qa.config.json`. It asks you only 
 such as a test login, which goes into `qa-assist/.env.qa` (gitignored, never read by the agent). Or do it by hand:
 
 ```bash
-npx -y github:sudipnext/qa-assist init --link-agents
+qa-assist init --link-agents
 ```
 
 **Say what to test**: write `qa-assist/flows/<id>.md` (or `qa-assist new <id>`), or describe it in chat
@@ -121,7 +125,8 @@ the URL, title, visible text, console errors, failed requests and timing. The fu
 | `qa-assist run [--only ids] [--tag t] [--headed] [--skip-start] [--keep-app]` | start the app if needed, run the scripts, collect evidence |
 | `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
 | `qa-assist report [run-dir]` | validate the agent's `judgments.json`, rebuild `report.html` |
-| `qa-assist update` | refresh the files qa-assist owns |
+| `qa-assist update` | refresh the files qa-assist owns in this repo |
+| `qa-assist upgrade` | update the installed tool (`git pull` in `~/.qa-assist`) |
 | `qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
 
 `run` exit codes: `0` all scripted checks passed · `1` a check failed · `2` usage/config · `3` the app didn't come up.
