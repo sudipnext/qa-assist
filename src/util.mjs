@@ -184,7 +184,8 @@ function findXwaylandAuth(dir) {
 }
 
 export function parseArgs(argv, spec) {
-  // spec: { flagName: "bool" | "string" | "list" }, positionals collected in _
+  // spec: { flagName: "bool" | "string" | "list" | "multi" }, positionals collected in _
+  // list: comma-separated, repeatable; multi: repeatable, each value kept whole (e.g. --env K=V)
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -200,6 +201,7 @@ export function parseArgs(argv, spec) {
       const v = inline ?? argv[++i];
       if (v === undefined) throw new UsageError(`--${name} needs a value`);
       if (kind === "list") out[name] = [...(out[name] ?? []), ...v.split(",").map((s) => s.trim()).filter(Boolean)];
+      else if (kind === "multi") out[name] = [...(out[name] ?? []), v];
       else out[name] = v;
     }
   }

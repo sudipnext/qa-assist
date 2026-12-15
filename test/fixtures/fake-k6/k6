@@ -6,6 +6,7 @@
 //   hold     file to wait for before the flow ends
 //   hang     true: never end (until stopped)
 //   browser  file to write the pid of a child "browser" process (same process group) into
+//   echo     env names to report back as a note `env NAME=value` (checks --env reaches k6)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -31,6 +32,7 @@ if (plan.browser) {
 }
 emit("flow-start", { title: plan.title ?? flow });
 emit("note", { index: 0, text: `fail-fast=${E.QA_FAIL_FAST ?? "0"}` });
+for (const k of plan.echo ?? []) emit("note", { index: 0, text: `env ${k}=${E[k] ?? ""}` });
 if (plan.note) emit("note", { index: 0, text: plan.note.replace("$QA_PASSWORD", E.QA_PASSWORD ?? "") });
 let status = "passed";
 let error;

@@ -6,7 +6,7 @@ import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
 import { afterBlocker, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
-import { gateCounts, notBuiltLine, timingLine } from "./report.mjs";
+import { gateCounts, notBuiltLine, reuseSwitches, timingLine } from "./report.mjs";
 import { clearK6Pid, clearRunFiles, flowLine, killTree, lineTail, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeK6Pid } from "./live.mjs";
 import { scrubDir, scrubText } from "./scrub.mjs";
 import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, resolveHeaded, secretValues, sha12, stamp, UsageError, which } from "./util.mjs";
@@ -23,6 +23,10 @@ export const RUN_HELP = `qa-assist run [options]
   --keep-app          leave the app running if qa-assist started it
   --fail-fast         end each flow at its first failed step (soft steps too)
   --strict            unbuilt flows fail the gate instead of being skipped (for CI)
+  --env KEY=VALUE     an extra env var for the k6 scripts, repeatable (ids, not secrets: keys with
+                      KEY, TOKEN, SECRET or PASSWORD in the name are refused; secrets go in .env.qa).
+                      QA_REUSE_<THING>=<id> is a build-only reuse switch: needs --only <one id>,
+                      and the run is a \`build run (reused state)\`, never frozen
   --load              run the flows as a load test (no per-step screenshots)
   --vus <n>           load: virtual users (default qa.config.json load.vus)
   --duration <d>      load: e.g. 30s, 2m (default load.duration)
@@ -35,6 +39,10 @@ runs that flow whatever its state, for building and fixing a script. results.jso
 script hashes used and \`frozen: true\` when every flow that ran was built and no script or flow
 file changed during the run.
 
+Building a costly flow: once a run has made the costly item (a generated deck, an upload), iterate
+the later steps against it with \`--only <id> --env QA_REUSE_<THING>=<id>\`; the script skips the
+steps that create it. The final recorded run and every QA run go without a reuse switch.
+
 Flows run in \`after\` order (ties by id). A flow whose \`after\` flow didn't pass is skipped;
 \`--only\` runs just the named flows, so name the earlier ones too to run a whole chain.
 
@@ -45,9 +53,10 @@ Exit: 0 all scripted checks passed (skipped unbuilt flows don't count), 1 a chec
 was stopped, or (--strict) a flow isn't built, 2 usage/config, 3 app not reachable.`;
 
 export async function cmdRun(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", env: "multi", load: "bool", vus: "string", duration: "string", help: "bool" });
   if (args.help) return console.log(RUN_HELP), 0;
   if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
+  const extraEnv = parseExtraEnv(args.env ?? [], { only: args.only });
   const qaDir = findQaDir();
   const repoDir = path.dirname(qaDir);
   const config = loadConfig(qaDir);
@@ -58,7 +67,7 @@ export async function cmdRun(argv) {
   const wanted = allFlows.filter((f) => (!args.only?.length || args.only.includes(f.id)) && (!args.tag?.length || f.tags.some((t) => args.tag.includes(t))));
   // A QA run runs the built (`ok`) scripts and skips the rest; it never builds and never refuses.
   // `--only <one id>` is build iteration (section C of the playbook), so it runs the script whatever its state.
-  const fullRun = args.only?.length !== 1;
+  const fullRun = !isBuildRun(args.only);
   const unbuilt = wanted.filter((f) => f.state !== "ok");
   const skipUnbuilt = fullRun && unbuilt.length > 0;
   const flows = skipUnbuilt ? wanted : selected;
@@ -106,8 +115,12 @@ export async function cmdRun(argv) {
     unbuilt: unbuilt.map((f) => ({ id: f.id, state: f.state, skipped: skipUnbuilt })),
     // The ids a QA run skipped because their script isn't built (the report's "Not built" line).
     notBuilt: skipUnbuilt ? unbuilt.map((f) => f.id) : [],
+    // --env KEY=VALUE pairs passed to k6 (ids, never secrets), and whether one is a QA_REUSE_* build switch.
+    env: extraEnv,
+    reuse: Object.keys(extraEnv).some(isReuseKey),
   };
   console.log(`run dir: ${runDir}`);
+  if (run.reuse) console.log(c.yellow(`build run (reused state): ${reuseSwitches(run)}; not a QA result`));
   const onSignal = (sig) => {
     // k6 runs in its own process group (so `qa-assist stop` can end it with its browser); take it down with us.
     if (currentK6) killTree(currentK6, "SIGTERM");
@@ -143,7 +156,7 @@ export async function cmdRun(argv) {
         console.log(c.dim(`${line} with ${r.how}`));
       }
       console.log(`${c.dim("▶")} ${f.id}`);
-      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display, live });
+      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, extraEnv, mode, args, browserPath, headed, display, live });
       results.push(r);
       outcomes.set(f.id, r.status);
       live.flowResult(r);
@@ -167,7 +180,7 @@ export async function cmdRun(argv) {
   // Frozen: every flow that ran was built and no script or spec changed while the run went on, so the
   // results come from the saved scripts and nothing was fixed mid-run. Skipped unbuilt flows don't count.
   run.changedDuringRun = changedFiles(run.scripts, hashFlows(wanted, qaDir));
-  run.frozen = !run.unbuilt.some((u) => !u.skipped) && run.changedDuringRun.length === 0;
+  run.frozen = !run.reuse && !run.unbuilt.some((u) => !u.skipped) && run.changedDuringRun.length === 0;
   const out = buildRunOutputs({ runDir, run, flows: results, notRun, appFailed: exitCode === 3, strict: !!args.strict, ignoreRequests: config.ignoreRequests });
   live.runEnd(out.gate);
   clearRunFiles(runDir);
@@ -176,6 +189,7 @@ export async function cmdRun(argv) {
 
   console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red(`GATE ${out.gate.status.toUpperCase()}`)}  ${gateCounts(out.gate)}${notRun.length ? `, ${notRun.length} not run` : ""}`);
   console.log(`time:    ${timingLine(run.timing)}`);
+  if (run.reuse) console.log(c.yellow(`build run (reused state): ${reuseSwitches(run)}; the final recorded run goes without it`));
   if (run.changedDuringRun.length) console.log(c.yellow(`warning: scripts changed during the run: ${run.changedDuringRun.join(", ")} (not a frozen run; run again for a result from the saved scripts)`));
   console.log(`report:  ${path.join(runDir, "report.html")}`);
   console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every step, then write judgments.json and run \`qa-assist report\`)`);
@@ -187,7 +201,31 @@ export async function cmdRun(argv) {
 
 let currentK6 = null; // pid of the k6 running now, for the signal handler
 
-async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display, live }) {
+const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD/i;
+// Set by the runner itself (QA_RUN_DIR, QA_FLOW_ID, …) or k6's own settings: not overridable with --env.
+const RESERVED_KEY = /^(QA_(?!REUSE_)|K6_)/;
+export const isReuseKey = (k) => k.startsWith("QA_REUSE_");
+/** Build iteration: exactly one flow named with --only. Anything else is a QA run. */
+export const isBuildRun = (only) => only?.length === 1;
+
+/** `--env KEY=VALUE` values → { KEY: VALUE }. Refuses secret-looking and reserved keys, and a reuse switch in a QA run. */
+export function parseExtraEnv(pairs, { only } = {}) {
+  const out = {};
+  for (const p of pairs) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(p);
+    if (!m) throw new UsageError(`--env ${p}: expected KEY=VALUE`);
+    const [, k, v] = m;
+    if (SECRET_KEY.test(k)) throw new UsageError(`--env ${k}: looks like a secret (KEY, TOKEN, SECRET or PASSWORD in the name); it would be recorded in results.json. Put secrets in qa-assist/.env.qa`);
+    if (RESERVED_KEY.test(k)) throw new UsageError(`--env ${k}: set by qa-assist or k6 itself; use the run flags instead`);
+    out[k] = v;
+  }
+  const reuse = Object.keys(out).filter(isReuseKey);
+  if (reuse.length && !isBuildRun(only))
+    throw new UsageError(`--env ${reuse.join(", ")}: a reuse switch is for building one flow (--only <id>); a QA run, and the final recorded run, make their own state`);
+  return out;
+}
+
+async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, mode, args, browserPath, headed, display, live }) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "qa-assist-"));
   const logFile = path.join(tmp, "k6.json.log");
   const k6Args = [
@@ -201,6 +239,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
   const env = {
     ...process.env,
     ...envFile,
+    ...extraEnv,
     QA_RUN_DIR: runDir,
     QA_FLOW_ID: flow.id,
     QA_BASE_URL: config.app.baseUrl,

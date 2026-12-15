@@ -187,12 +187,13 @@ const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, "
 function summaryMd(r) {
   const L = [];
   const { run, gate } = r;
-  L.push(`# QA run ${run.id}`);
+  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : `# QA run ${run.id}`);
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
   L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gateCounts(gate)}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
+  if (Object.keys(run.env ?? {}).length) L.push(`- Env (--env): ${Object.entries(run.env).map(([k, v]) => `\`${k}=${v}\``).join(" ")}`);
   if (run.timing) L.push(`- Time (wall clock): ${timingLine(run.timing)}`);
   for (const w of frozenWarnings(run)) L.push(`- **Warning:** ${w}`);
   if (run.frozen) L.push("- Frozen: every flow that ran used its saved, built script; none changed during the run");

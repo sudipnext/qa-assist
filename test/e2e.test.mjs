@@ -101,4 +101,29 @@ export default flow("Soft step", async ({ page }) => {
   };
   assert.deepEqual(steps(), ["1:failed", "2:passed"]);
   assert.deepEqual(steps("--fail-fast"), ["1:failed"]);
+
+  // Build-only reuse switch: --env reaches k6's __ENV; step({ skip }) records one step as skipped and the flow goes on.
+  writeFileSync(path.join(repo, "qa-assist", "flows", "reuse.md"), "---\nid: reuse\ntitle: Reuse switch\n---\n## Steps\n1. make the costly item\n2. open home\n");
+  writeFileSync(path.join(repo, "qa-assist", "scripts", "reuse.k6.js"), `import { flow, flowOptions, step, env, note } from "../lib/qa.js";
+export const options = flowOptions({ timeout: "1m" });
+const REUSE = env.get("QA_REUSE_ITEM", "");
+export default flow("Reuse switch", async ({ page }) => {
+  await step("1. make the costly item", async () => { throw new Error("ran although reused"); }, { skip: REUSE && "reusing item " + REUSE, screenshot: false });
+  await step("2. open home", async () => { note("item=" + REUSE + " size=" + env.get("ITEM_SIZE")); await page.goto(env.url("/")); });
+});
+`);
+  assert.equal(qa("stamp", "reuse").status, 0);
+  const reuse = qa("run", "--only", "reuse", "--env", "QA_REUSE_ITEM=abc", "--env", "ITEM_SIZE=3");
+  assert.equal(reuse.status, 0, reuse.stdout + reuse.stderr);
+  assert.match(reuse.stdout, /– 01 1\. make the costly item 0\.0s {2}skipped: reusing item abc/);
+  const reuseDir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
+  const rr = JSON.parse(readFileSync(path.join(reuseDir, "results.json"), "utf8"));
+  assert.equal(rr.flows[0].status, "passed");
+  assert.deepEqual(rr.flows[0].steps.map((s) => `${s.index}:${s.status}`), ["1:skipped", "2:passed"]);
+  assert.equal(rr.flows[0].steps[0].error, "reusing item abc");
+  assert.ok(JSON.stringify(rr.flows[0].steps[1]).includes("item=abc size=3"), "--env values reach __ENV");
+  assert.equal(rr.run.reuse, true);
+  assert.equal(rr.run.frozen, false);
+  // Without the switch the creating step runs (and here fails).
+  assert.equal(qa("run", "--only", "reuse").status, 1);
 });

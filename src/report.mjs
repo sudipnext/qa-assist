@@ -134,14 +134,20 @@ export function buildReport(runDir, { quiet = false } = {}) {
   return { errors, warnings };
 }
 
-/** Why a run isn't frozen (scripts changed mid-run, or unbuilt scripts ran). Old runs: none. */
+/** Why a run isn't frozen (a reuse switch, scripts changed mid-run, or unbuilt scripts ran). Old runs: none. */
 export function frozenWarnings(run) {
   if (run?.frozen !== false) return [];
   const out = [];
+  if (run.reuse) out.push(`build run (reused state): ${reuseSwitches(run)} skipped the steps that create it; not a QA result (the final recorded run goes without it)`);
   if (run.changedDuringRun?.length) out.push(`scripts changed during the run: ${run.changedDuringRun.join(", ")}; these results may not come from the saved scripts (run again)`);
   const ran = (run.unbuilt ?? []).filter((u) => !u.skipped);
   if (ran.length) out.push(`not a frozen run: ran scripts that aren't built: ${ran.map((u) => `${u.id} (${u.state})`).join(", ")}`);
   return out;
+}
+
+/** "QA_REUSE_DECK=abc" for the reuse switches a build run was given with --env. */
+export function reuseSwitches(run) {
+  return Object.entries(run?.env ?? {}).filter(([k]) => k.startsWith("QA_REUSE_")).map(([k, v]) => `${k}=${v}`).join(" ");
 }
 
 /** The last line of a run's summary and report when a QA run skipped unbuilt flows; null otherwise. */
@@ -261,8 +267,8 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
   const notBuilt = nb ? `<div class="card notbuilt"><b>${esc(nb)}</b></div>` : "";
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>QA report: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
-<div class="card"><div class="head"><div><div class="h1">QA report: ${esc(run.repo)}</div>
+<title>${run.reuse ? "Build run (reused state)" : "QA report"}: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
+<div class="card"><div class="head"><div><div class="h1">${run.reuse ? "Build run (reused state)" : "QA report"}: ${esc(run.repo)}</div>
 <div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)} · ${esc(run.mode)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}

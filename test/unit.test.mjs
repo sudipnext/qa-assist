@@ -217,7 +217,7 @@ test("playbook and skill: ask once, no staged checkpoints", () => {
     assert.match(doc, /browser\.headed/);
     assert.match(doc, /one message|\*\*one\*\* message/i);
   }
-  assert.match(agents, /Finish every flow/);
+  assert.match(agents, /One run is the result/); // a QA run reports, it never fixes and reruns
   assert.match(agents, /shall I continue/); // named as forbidden
 });
 

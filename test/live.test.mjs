@@ -252,6 +252,59 @@ test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fai
   }
 });
 
+test("--env: passed to k6 and recorded; secret-looking and reserved keys refused; QA_REUSE_* only for one --only flow, never frozen", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+  const t = await setup({ a: { steps: [{ name: "one" }], echo: ["QA_REUSE_DECK", "DECK_SIZE"] }, b: { steps: [{ name: "two" }] } });
+  try {
+    const refused = async (args, re) => {
+      const r = await run(t.repo, "run", "--skip-start", ...args);
+      assert.equal(r.code, 2, r.out);
+      assert.match(r.out, re);
+    };
+    await refused(["--only", "a", "--env", "OPENAI_API_KEY=sk-123"], /--env OPENAI_API_KEY: looks like a secret.*\.env\.qa/);
+    for (const k of ["ADMIN_PASSWORD", "GH_TOKEN", "CLIENT_SECRET"]) await refused(["--only", "a", "--env", `${k}=x`], /looks like a secret/);
+    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: set by qa-assist or k6 itself/);
+    await refused(["--only", "a", "--env", "K6_BROWSER_HEADLESS=false"], /set by qa-assist or k6 itself/);
+    await refused(["--only", "a", "--env", "no-equals"], /expected KEY=VALUE/);
+    // A QA run (no --only, or several ids) never takes a reuse switch.
+    await refused(["--env", "QA_REUSE_DECK=d1"], /--env QA_REUSE_DECK: a reuse switch is for building one flow \(--only <id>\)/);
+    await refused(["--only", "a,b", "--env", "QA_REUSE_DECK=d1"], /a reuse switch is for building one flow/);
+    assert.equal(t.latest(), null, "nothing ran");
+
+    // Plain --env in a QA run: passed through, recorded, still frozen.
+    let r = await run(t.repo, "run", "--skip-start", "--env", "DECK_SIZE=3");
+    assert.equal(r.code, 0, r.out);
+    let res = JSON.parse(read(path.join(t.latest(), "results.json")));
+    assert.deepEqual(res.run.env, { DECK_SIZE: "3" });
+    assert.equal(res.run.reuse, false);
+    assert.equal(res.run.frozen, true);
+    assert.ok(events(t.latest()).some((e) => e.type === "note" && e.text === "env DECK_SIZE=3"), "--env reaches k6");
+
+    // Build run with a reuse switch: label everywhere, never frozen, values kept whole (commas, =).
+    r = await run(t.repo, "run", "--skip-start", "--only", "a", "--env", "QA_REUSE_DECK=d1", "--env=DECK_SIZE=3,4=x");
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /build run \(reused state\): QA_REUSE_DECK=d1; not a QA result/);
+    assert.match(r.out, /build run \(reused state\): QA_REUSE_DECK=d1; the final recorded run goes without it/);
+    const ev = events(t.latest());
+    assert.ok(ev.some((e) => e.type === "note" && e.text === "env QA_REUSE_DECK=d1"));
+    assert.ok(ev.some((e) => e.type === "note" && e.text === "env DECK_SIZE=3,4=x"));
+    res = JSON.parse(read(path.join(t.latest(), "results.json")));
+    assert.deepEqual(res.run.env, { QA_REUSE_DECK: "d1", DECK_SIZE: "3,4=x" });
+    assert.equal(res.run.reuse, true);
+    assert.equal(res.run.frozen, false);
+    const summary = read(path.join(t.latest(), "summary.md"));
+    assert.match(summary, /^# Build run \(reused state\) /);
+    assert.match(summary, /- Env \(--env\): `QA_REUSE_DECK=d1` `DECK_SIZE=3,4=x`/);
+    assert.match(summary, /\*\*Warning:\*\* build run \(reused state\): QA_REUSE_DECK=d1 skipped the steps that create it; not a QA result/);
+    assert.doesNotMatch(summary, /- Frozen:/);
+    const html = read(path.join(t.latest(), "report.html"));
+    assert.ok(html.includes("<title>Build run (reused state): ") && html.includes("QA_REUSE_DECK=d1 skipped the steps"));
+    const rep = await run(t.repo, "report");
+    assert.match(rep.out, /warning: build run \(reused state\): QA_REUSE_DECK=d1/);
+  } finally {
+    t.close();
+  }
+});
+
 test("frozen scripts: a script edited during the run marks it not frozen", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
   const hold = path.join(os.tmpdir(), `qa-assist-hold-${process.pid}-${Date.now()}`);
   const t = await setup({ edit: { steps: [{ name: "one" }], hold }, other: { steps: [{ name: "two" }] } });
