@@ -220,12 +220,21 @@ Headed or headless by default comes from `browser.headed` in `qa.config.json` (a
 your desktop's display: `qa-assist doctor` warns if `DISPLAY` isn't set; on GNOME/Wayland it also finds
 `/run/user/<uid>/.mutter-Xwaylandauth.*` and uses it as `XAUTHORITY` when that's unset.
 
-Building the scripts and running QA are **two separate phases**. All the agent's work on scripts
-(read the app, write, watch, fix, stamp, rerun) happens when scripts are built. A QA run only runs the
-saved scripts and reports what they found, so later runs are fast and their results can't be "fixed"
-mid-run.
+Building the scripts and running QA are **two separate phases**, and you start each with your own
+words:
 
-**Build scripts** (the first time, and whenever a flow changed or a script broke):
+- **"build scripts"** (or "build checkout"): the agent writes, watches, fixes and stamps scripts, for
+  new flows, flows whose spec changed (`stale`) or whose script drifted (`drift`), and any script you
+  say broke.
+- **"run QA"** (or "start QA" once set up): the agent runs the built scripts and reports. It never
+  builds or fixes anything during a QA run and never stops to ask. Flows without a built script are
+  skipped and listed at the end of the report: `Not built: <ids>. Say "build scripts" to build them.`
+
+The first "start QA" on a fresh repo builds the approved flows once (there's nothing to run yet), then
+runs QA. After that, a QA run only runs the saved scripts and reports what they found, so it's fast and
+its results can't be "fixed" mid-run.
+
+**Build scripts** (when you ask: new flows, a changed flow, a script that broke):
 
 1. `qa-assist flows` finds flows with no script, whose flow changed since the script was written
    (`stale`), or whose script no longer follows the flow's numbered steps (`drift`). The agent writes or
@@ -237,9 +246,10 @@ mid-run.
 
 **Running QA** (the scripts are frozen):
 
-1. `qa-assist flows` must show every selected flow `ok`. If any isn't, the agent builds those first
-   (above) and comes back. `qa-assist run` refuses to start a QA run otherwise (`--allow-unbuilt` runs
-   the rest and skips those as `script not built`).
+1. `qa-assist run` goes ahead with the flows whose script is built (`ok` in `qa-assist flows`) and skips
+   the rest: no script, unstamped, `drift` or no spec as `not built`, `stale` as `spec changed,
+   rebuild`. Skipped flows don't fail the run (exit 0 unless a check really failed); in CI, `--strict`
+   makes them fail the gate.
 2. `qa-assist run` starts the app if needed and runs every script once in Chrome (headless unless you
    chose headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
    screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
@@ -254,10 +264,12 @@ mid-run.
    right data, the right result). Judging adds findings; it never changes a result.
 4. It sorts each failure into: product bug · test bug · environment · flaky. A failure that is the
    script's fault (the app changed, a selector is out of date), or a passed flow that wasn't the journey
-   you described, is a **test bug** listed as **needs rebuild**. Rebuilding is a separate build pass,
-   followed by a new run.
+   you described, is a **test bug** listed as **needs rebuild**. It gets rebuilt when you say "build
+   scripts", then you run QA again.
 5. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
    verdict, the top findings, what it skipped and why, what needs a rebuild, and the path to the report.
+   When flows were skipped as unbuilt, the report ends with `Not built: <ids>. Say "build scripts" to
+   build them.`
 
 ### Scripts follow your flow
 
@@ -333,10 +345,10 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 ## 6. Day to day
 
 - **UI changed and a script broke?** In the QA run the agent triages it as a test bug and lists the
-  flow as *needs rebuild*. Then it rebuilds that script (a separate build pass) and runs QA again. You
-  don't touch scripts.
-- **Requirements changed?** Edit the flow `.md`. Its script shows as `stale` and gets rebuilt before the
-  next QA run.
+  flow as *needs rebuild*. Say "build scripts" (or "build <flow>") and it rebuilds that script, then
+  "run QA" again. You don't touch scripts.
+- **Requirements changed?** Edit the flow `.md`. Its script shows as `stale`; QA runs skip it as
+  `spec changed, rebuild` until you say "build scripts".
 - **How long does a run take?** `run`, `summary.md` and `report.html` show the wall-clock time per flow
   and in total (`results.json` → `run.timing`).
 - **The agent learns things** about your app (slow pages, a tour popup to dismiss) and writes them in
@@ -354,7 +366,7 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 | a flow is **skipped** | its `requires` names aren't set in `.env.qa`; `qa-assist doctor` lists what's missing |
 | "no Chrome/Chromium found" | install Chrome, or set `browser.executablePath` in `qa.config.json` |
 | a script is `stale` | the flow changed; ask the agent to refresh it (or `qa-assist stamp <id>` if the script is still right) |
-| `run` refuses: "scripts not built for …" | a QA run only runs built scripts. Ask the agent to build the listed flows first, or run with `--allow-unbuilt` to skip them. `--only <one id>` runs a single flow whatever its state |
+| the report ends with "Not built: …" | those flows have no built script (new, `stale`, `drift`, unstamped), so the QA run skipped them. Say "build scripts" to build them. In CI, `run --strict` fails the gate on them instead. `--only <one id>` runs a single flow whatever its state |
 | the report warns "scripts changed during the run" | a script or flow file changed while it ran, so the results may not come from the saved scripts; run QA again |
 | a script is `drift`, or `stamp` refuses | the script's steps don't match the flow's numbered steps; `qa-assist flows` lists why. One `step("N. …")` per numbered step, in order; helper steps start with `setup:` or `0.` |
 | a secret shows in a screenshot | add its field to `maskSelectors`, or put `data-qa-mask` on the element in your app |

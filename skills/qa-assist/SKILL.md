@@ -1,6 +1,6 @@
 ---
 name: qa-assist
-description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
+description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'build scripts' / 'build <flow>', or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
 ---
 
 # qa-assist
@@ -34,22 +34,28 @@ building scripts for approved flows and fixing their failures yourself (C), and 
 scripts: one run → judge every screenshot → triage → `judgments.json` → `qa-assist report` →
 `report.md` → reply (D).
 
-## Build scripts, then run QA
+## Two commands: "build scripts" and "run QA"
 
-Two separate phases:
+Building scripts and running QA are separate, and scripts are built only when the user asks:
 
-- **Build scripts** (section C). All the script work happens here: read the app, write, run the flow
-  alone (`qa-assist run --only <id> --fail-fast`), watch, fix, `qa-assist stamp <id>`, rerun.
-- **Running QA** (section D): the scripts are frozen. First `qa-assist flows` must show every selected
-  flow `ok`; any `missing-script`, `stale` or `drift` → build those first (C), then come back.
-  `qa-assist run` refuses a QA run otherwise (`--allow-unbuilt` skips them as `script not built`).
-  Then **one** run: no `--fail-fast`, no script edits, no reruns to get a pass. After it: screenshot
-  review, triage, intent review and the report. Judging adds findings; it never changes a result.
-  A failure that is the script's fault (the app changed, a selector out of date) is triaged `test-bug`
-  and listed as **needs rebuild** in the report. Rebuilding is a separate C pass, followed by a new run.
-  `results.json` records the script hashes and `frozen`; `qa-assist report` warns "scripts changed
-  during the run" when a script or flow file changed mid-run. The run prints the wall-clock time per
-  flow and in total.
+- **"build scripts"** / "build <flow>" → section C. All the script work happens here: read the app,
+  write, run the flow alone (`qa-assist run --only <id> --fail-fast`), watch, fix,
+  `qa-assist stamp <id>`, rerun. Build what's new (`missing-script`), `stale` or `drift`, and any
+  script the user says broke.
+- **"run QA"** / "start QA" once set up → section D: run the built scripts and report. A QA run never
+  builds or fixes anything and asks nothing mid-run. `qa-assist run` goes ahead with the built (`ok`)
+  flows and skips the rest: `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as
+  `spec changed, rebuild`. It exits non-zero only on real failures (`--strict` makes unbuilt flows fail
+  the gate, for CI). The run, `summary.md`, `report.html`, `qa-assist report` and your `report.md` end
+  with one line: `Not built: <ids>. Say "build scripts" to build them.` The scripts are frozen: **one**
+  run, no `--fail-fast`, no script edits, no reruns to get a pass. After it: screenshot review, triage,
+  intent review and the report. Judging adds findings; it never changes a result. A failure that is the
+  script's fault (the app changed, a selector out of date) is triaged `test-bug` and listed as **needs
+  rebuild**; it gets rebuilt when the user says "build scripts". `results.json` records the script
+  hashes and `frozen`; `qa-assist report` warns "scripts changed during the run" when a script or flow
+  file changed mid-run. The run prints the wall-clock time per flow and in total.
+- **First-time setup** ("start QA" on a fresh repo) still builds the approved set once (C), since there
+  is nothing to run yet, then runs QA (D).
 
 Draft flows as **whole user journeys**, start to finish: when one flow needs state another creates (a
 record, an upload, saved settings) or they are steps of one user task, make them one flow, never
@@ -85,8 +91,8 @@ the user action, where it happens (page and element), and the observable result 
 has the table) and confirm the journey is the one the user described: the right page, the right data,
 the right result. Record `matches_spec: "yes"` or `"no"` with a one-line `spec_reason` for every step in
 `judgments.json`. A "no" (wrong item, a skipped choice, a check that passed on the wrong element) is a
-script bug: triage it `test-bug` and list the flow as "needs rebuild" (rebuild it in a separate pass,
-then run QA again). `qa-assist report` refuses a pass with any "no", or with a
+script bug: triage it `test-bug` and list the flow as "needs rebuild" (rebuilt when the user says
+"build scripts", then QA runs again). `qa-assist report` refuses a pass with any "no", or with a
 passed flow whose steps have no `matches_spec`.
 
 ## Watch a script while you build it
