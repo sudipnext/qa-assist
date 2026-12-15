@@ -1,0 +1,160 @@
+# qa-assist
+
+**A QA engineer for teams that don't have one.** You write *what* to test in plain language. Your coding
+agent (Claude Code, Codex, Hermes, anything that can run commands and look at images) turns it into
+[k6 browser](https://grafana.com/docs/k6/latest/using-k6-browser/) scripts, runs them, **looks at every
+screenshot itself**, judges what it sees and writes a visual report.
+
+Driving a browser with computer use is slow: the agent has to find every button visually, every time.
+qa-assist splits the work instead:
+
+- **The agent explores once** to write a script.
+- **The script replays in seconds** on every run, headless and deterministic, with no agent in the loop.
+- **The agent only judges the evidence afterwards:** screenshots, page text, console errors, failed requests.
+
+No separate LLM API key is needed. The agent you already use is the judge.
+
+```
+ you: flows/*.md ──▶ agent: scripts/*.k6.js ──▶ qa-assist run (k6, headless Chrome)
+                                                   │ screenshots · console · network · artifacts
+                                                   ▼
+                     agent: judges every screenshot, triages failures
+                                                   ▼
+                                  report.html + report.md + verdict
+```
+
+## Who owns what
+
+| Owner | Files (in your repo's `qa-assist/`) |
+|---|---|
+| **You** | `flows/*.md`: what to test and what good looks like · `qa.config.json` · `.env.qa` · `fixtures/` |
+| **Agent** | `scripts/*.k6.js` (generated from flows) · `NOTES.md` · each run's `judgments.json` and `report.md` |
+| **qa-assist** | `AGENTS.md` (the agent's playbook) · `lib/qa.js` (k6 runtime) · everything else in a run dir |
+
+Scripted checks decide pass/fail (the **gate**). The agent's judgment decides the **verdict**: pass, pass
+with issues, fail or inconclusive. The CLI refuses a "pass" verdict on a red gate, so an agent can't turn a
+failed check green.
+
+## Install
+
+Needs [k6](https://grafana.com/docs/k6/latest/set-up/install-k6/) ≥ 1.0, Chrome or Chromium, and Node ≥ 20.
+
+Once per machine, install the agent skill (Claude Code, Codex, Hermes, `~/.agents`):
+
+```bash
+npx -y github:sudipnext/qa-assist install-skill
+```
+
+The package isn't on npm yet, so every command runs straight from GitHub with `npx -y github:sudipnext/qa-assist`.
+Step-by-step walkthrough, including how to write flows: [docs/GUIDE.md](docs/GUIDE.md).
+
+## Use
+
+**Set up a repo** (once): ask your agent *"Set up qa-assist in this repo"*. It runs `qa-assist init`,
+works out how to start your app and fills in `qa.config.json`. It asks you only for what it can't infer,
+such as a test login, which goes into `qa-assist/.env.qa` (gitignored, never read by the agent). Or do it by hand:
+
+```bash
+npx -y github:sudipnext/qa-assist init --link-agents
+```
+
+**Say what to test**: write `qa-assist/flows/<id>.md` (or `qa-assist new <id>`), or describe it in chat
+and let the agent draft it for your review:
+
+```markdown
+---
+id: checkout
+title: Guest can buy one item
+tags: [core]
+requires: [QA_TEST_CARD]
+---
+## Steps
+1. Open a product, add it to the cart
+2. Check out as a guest with QA_TEST_CARD
+## What good looks like
+- An order confirmation with an order number
+## Watch for
+- Totals that don't add up, the card form overlapping on narrow screens
+```
+
+**Run QA**: *"Start doing QA"*, *"QA this branch"*, *"QA only checkout"*. The agent follows
+`qa-assist/AGENTS.md`: it writes scripts for new or changed flows, runs them, judges every screenshot,
+triages failures, writes `judgments.json`, builds the report and replies with the verdict and the path to
+`report.html`.
+
+Commit `qa-assist/` (flows, scripts, config, lib, AGENTS.md) so teammates and CI share it. `reports/` and
+`.env.qa` are gitignored.
+
+## What a script looks like
+
+The agent writes these, so you don't have to:
+
+```js
+// qa-assist flow: login spec:6c4af0f9a754   ← ties the script to the flow version (stale if the flow changes)
+import { flow, flowOptions, step, expect, env } from "../lib/qa.js";
+export const options = flowOptions({ timeout: "2m" });
+
+export default flow("User signs in", async ({ page }) => {
+  await step("sign in", async () => {
+    await page.goto(env.url("/login"));
+    await page.getByLabel("Email").fill(env.require("QA_USER"));
+    await page.getByLabel("Password").fill(env.require("QA_PASSWORD"));
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page).toHaveURL(/\/dashboard/);
+  }, { expect: "Dashboard with the user's name in the header, no error toast" });
+});
+```
+
+Every `step()` records a full-page screenshot with password and key fields blacked out. It also records
+the URL, title, visible text, console errors, failed requests and timing. The full helper reference is in
+[`templates/qa-assist/AGENTS.md`](templates/qa-assist/AGENTS.md).
+
+## CLI
+
+| Command | |
+|---|---|
+| `qa-assist init [--link-agents]` | create `qa-assist/` (config, playbook, runtime, flow template) |
+| `qa-assist new <id>` | new flow from the template |
+| `qa-assist flows` | flows and their script state: ok / missing-script / stale / unstamped |
+| `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow |
+| `qa-assist doctor` | k6, browser, config, `.env.qa` key names (never values), app, flows |
+| `qa-assist run [--only ids] [--tag t] [--headed] [--skip-start] [--keep-app]` | start the app if needed, run the scripts, collect evidence |
+| `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
+| `qa-assist report [run-dir]` | validate the agent's `judgments.json`, rebuild `report.html` |
+| `qa-assist update` | refresh the files qa-assist owns |
+| `qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
+
+`run` exit codes: `0` all scripted checks passed · `1` a check failed · `2` usage/config · `3` the app didn't come up.
+
+## A run dir
+
+`qa-assist/reports/runs/<date>-<sha>/` (`reports/latest` points at the newest):
+
+| File | |
+|---|---|
+| `report.html` | the visual report: verdict, findings, screenshot strip per flow (click to enlarge), failed requests |
+| `review.md` | the agent's judging worksheet, one entry per step |
+| `results.json` | every fact the CLI recorded |
+| `summary.md` | short overview, including what's new or fixed since the last run |
+| `judgments.json`, `report.md` | written by the agent |
+| `screens/`, `artifacts/`, `k6/`, `app.log` | evidence |
+
+Secrets from `.env.qa`, plus common token shapes, are redacted from every text file in the run dir.
+Screenshots are masked before they're taken.
+
+## Known limits
+
+These come from k6 browser:
+
+- Chromium only.
+- No trace viewer or video. Step screenshots and logs stand in for them.
+- No download events. `artifact()` fetches files with the browser's session instead.
+- `locator.setInputFiles` doesn't exist. `upload()` uses an element handle instead.
+
+## Develop
+
+```bash
+npm test   # unit tests + an end-to-end run against test/fixtures/app (skipped without k6/Chrome)
+```
+
+MIT licensed.

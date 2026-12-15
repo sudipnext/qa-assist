@@ -1,0 +1,163 @@
+// Shared helpers for the qa-assist CLI. Node >= 20, no dependencies.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const PKG = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"));
+export const QA_DIR_NAME = "qa-assist";
+
+export const c = process.stdout.isTTY && !process.env.NO_COLOR
+  ? { red: (s) => `\x1b[31m${s}\x1b[0m`, green: (s) => `\x1b[32m${s}\x1b[0m`, yellow: (s) => `\x1b[33m${s}\x1b[0m`, dim: (s) => `\x1b[2m${s}\x1b[0m`, bold: (s) => `\x1b[1m${s}\x1b[0m` }
+  : { red: (s) => s, green: (s) => s, yellow: (s) => s, dim: (s) => s, bold: (s) => s };
+
+export class UsageError extends Error {}
+
+/** Find <repo>/qa-assist from cwd: ./qa-assist, cwd itself, or a parent. */
+export function findQaDir(start = process.cwd(), { required = true } = {}) {
+  let dir = path.resolve(start);
+  for (;;) {
+    if (existsSync(path.join(dir, "qa.config.json")) && path.basename(dir) === QA_DIR_NAME) return dir;
+    const child = path.join(dir, QA_DIR_NAME);
+    if (existsSync(path.join(child, "qa.config.json"))) return child;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (required) throw new UsageError(`no ${QA_DIR_NAME}/qa.config.json found from ${start}; run \`qa-assist init\` in the repo root`);
+  return null;
+}
+
+export function readJson(p, fallback = null) {
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+
+export function loadConfig(qaDir) {
+  const p = path.join(qaDir, "qa.config.json");
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(p, "utf8"));
+  } catch (e) {
+    throw new UsageError(`${p}: ${e.message}`);
+  }
+  const app = raw.app ?? {};
+  return {
+    ...raw,
+    app: {
+      baseUrl: app.baseUrl ?? "http://localhost:3000",
+      start: app.start ?? "",
+      stop: app.stop ?? "",
+      healthPath: app.healthPath ?? "/",
+      startTimeoutSec: app.startTimeoutSec ?? 180,
+      logs: app.logs ?? "",
+      cwd: app.cwd ?? "..",
+    },
+    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", ...(raw.browser ?? {}) },
+    maskSelectors: raw.maskSelectors ?? [],
+    flowTimeout: raw.flowTimeout ?? "10m",
+    load: { vus: 5, duration: "1m", ...(raw.load ?? {}) },
+    redactEnv: raw.redactEnv ?? [],
+    // Failed requests whose URL contains one of these strings are left out of the evidence.
+    ignoreRequests: raw.ignoreRequests ?? ["/favicon.ico"],
+  };
+}
+
+/** Parse a dotenv file without exporting it. Never log the values. */
+export function parseEnvFile(p) {
+  const out = {};
+  if (!existsSync(p)) return out;
+  for (const line of readFileSync(p, "utf8").split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
+    if (!m) continue;
+    let v = m[2];
+    if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
+    else v = v.replace(/\s+#.*$/, "");
+    out[m[1]] = v;
+  }
+  return out;
+}
+
+export const SECRET_KEY_RE = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|COOKIE|AUTH|CREDENTIAL|PRIVATE|SESSION)/i;
+
+/** Values that must never appear in run artifacts. */
+export function secretValues(envFile, config) {
+  const vals = new Set();
+  for (const [k, v] of Object.entries(envFile)) {
+    if (!v || v.length < 4) continue;
+    if (SECRET_KEY_RE.test(k) || config.redactEnv.includes(k)) vals.add(v);
+  }
+  return [...vals].sort((a, b) => b.length - a.length);
+}
+
+export function sha12(text) {
+  return createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
+
+export function git(args, cwd) {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function which(cmd) {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const p = path.join(dir, cmd);
+    try {
+      if (statSync(p).isFile()) return p;
+    } catch {}
+  }
+  return null;
+}
+
+export const BROWSER_CANDIDATES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "brave-browser", "microsoft-edge"];
+export function findBrowser(config) {
+  if (config?.browser?.executablePath) return existsSync(config.browser.executablePath) ? config.browser.executablePath : null;
+  if (process.env.K6_BROWSER_EXECUTABLE_PATH) return process.env.K6_BROWSER_EXECUTABLE_PATH;
+  for (const b of BROWSER_CANDIDATES) {
+    const p = which(b);
+    if (p) return p;
+  }
+  const mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  return existsSync(mac) ? mac : null;
+}
+
+export function parseArgs(argv, spec) {
+  // spec: { flagName: "bool" | "string" | "list" }, positionals collected in _
+  const out = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) {
+      out._.push(a);
+      continue;
+    }
+    const [name, inline] = a.slice(2).split(/=(.*)/s, 2);
+    const kind = spec[name];
+    if (!kind) throw new UsageError(`unknown flag --${name}`);
+    if (kind === "bool") out[name] = true;
+    else {
+      const v = inline ?? argv[++i];
+      if (v === undefined) throw new UsageError(`--${name} needs a value`);
+      if (kind === "list") out[name] = [...(out[name] ?? []), ...v.split(",").map((s) => s.trim()).filter(Boolean)];
+      else out[name] = v;
+    }
+  }
+  return out;
+}
+
+export function rel(from, to) {
+  return path.relative(from, to) || ".";
+}
+
+export function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}

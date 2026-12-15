@@ -1,0 +1,255 @@
+// report.html (self-contained page next to its screenshots) + judgments.json validation.
+import { existsSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { c, findQaDir, parseArgs, readJson, UsageError } from "./util.mjs";
+
+export const VERDICTS = ["pass", "pass-with-issues", "fail", "inconclusive"];
+export const SEVERITIES = ["blocker", "major", "minor", "info"];
+export const CATEGORIES = ["product-bug", "visual", "content", "ux", "accessibility", "performance", "network", "console", "test-bug", "environment", "flaky"];
+export const SOURCES = ["check", "agent", "network", "console"];
+const STEP_VERDICTS = ["ok", "issue", "fail", "not-viewed"];
+
+export const REPORT_HELP = `qa-assist report [run-dir]
+
+Validate <run>/judgments.json (written by the agent) and rebuild <run>/report.html.
+Default run: qa-assist/reports/latest. Exit 2 if judgments.json is invalid.`;
+
+export function cmdReport(argv) {
+  const args = parseArgs(argv, { help: "bool", open: "bool" });
+  if (args.help) return console.log(REPORT_HELP), 0;
+  const runDir = resolveRunDir(args._[0]);
+  const { errors, warnings } = buildReport(runDir);
+  for (const w of warnings) console.log(c.yellow(`warning: ${w}`));
+  for (const e of errors) console.log(c.red(`error: ${e}`));
+  console.log(`report: ${path.join(runDir, "report.html")}`);
+  return errors.length ? 2 : 0;
+}
+
+export function resolveRunDir(arg) {
+  if (arg) {
+    const p = path.resolve(arg);
+    if (!existsSync(path.join(p, "results.json"))) throw new UsageError(`${p} is not a run dir (no results.json)`);
+    return p;
+  }
+  const qaDir = findQaDir();
+  const latest = path.join(qaDir, "reports", "latest");
+  let target;
+  try {
+    target = path.resolve(path.dirname(latest), readlinkSync(latest));
+  } catch {
+    const txt = latest + ".txt";
+    if (existsSync(txt)) target = path.join(qaDir, "reports", "runs", readFileSync(txt, "utf8").trim());
+  }
+  if (!target || !existsSync(path.join(target, "results.json"))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
+  return target;
+}
+
+/** Check the agent's judgments against the run. Returns { errors, warnings }. */
+export function validateJudgments(j, results, runDir) {
+  const errors = [];
+  const warnings = [];
+  const flows = new Map(results.flows.map((f) => [f.id, f]));
+  const stepOf = (flow, step) => flows.get(flow)?.steps.find((s) => s.index === step);
+  if (!j || typeof j !== "object") return { errors: ["judgments.json is not a JSON object"], warnings };
+  if (!VERDICTS.includes(j.verdict)) errors.push(`verdict must be one of ${VERDICTS.join(", ")}`);
+  if (typeof j.summary !== "string" || !j.summary.trim()) errors.push("summary (2-4 sentences) is required");
+  const findings = Array.isArray(j.findings) ? j.findings : (errors.push("findings must be an array"), []);
+  const steps = Array.isArray(j.steps) ? j.steps : (errors.push("steps must be an array"), []);
+
+  if (results.gate.status === "failed" && (j.verdict === "pass" || j.verdict === "pass-with-issues"))
+    errors.push(`verdict "${j.verdict}" not allowed: the gate failed (scripted checks are facts). Use "fail", or "inconclusive" when every failure is a test bug, environment or flaky`);
+  if (findings.some((f) => f.severity === "blocker") && j.verdict !== "fail") errors.push('a blocker finding requires verdict "fail"');
+  if (j.verdict === "pass" && findings.some((f) => f.severity === "major")) errors.push('verdict "pass" with a major finding: use "pass-with-issues" or "fail"');
+
+  findings.forEach((f, i) => {
+    const at = `findings[${i}]${f?.title ? ` "${String(f.title).slice(0, 50)}"` : ""}`;
+    if (!SEVERITIES.includes(f?.severity)) errors.push(`${at}: severity must be one of ${SEVERITIES.join(", ")}`);
+    if (!CATEGORIES.includes(f?.category)) errors.push(`${at}: category must be one of ${CATEGORIES.join(", ")}`);
+    if (!SOURCES.includes(f?.source)) errors.push(`${at}: source must be one of ${SOURCES.join(", ")}`);
+    if (!f?.title) errors.push(`${at}: title is required`);
+    if (f?.flow != null && !flows.has(f.flow)) errors.push(`${at}: unknown flow "${f.flow}"`);
+    if (f?.flow != null && f?.step != null && !stepOf(f.flow, f.step)) errors.push(`${at}: flow ${f.flow} has no step ${f.step}`);
+    for (const e of f?.evidence ?? []) if (!existsSync(path.resolve(runDir, e))) errors.push(`${at}: evidence not found in run dir: ${e}`);
+  });
+  steps.forEach((s, i) => {
+    if (!stepOf(s?.flow, s?.step)) errors.push(`steps[${i}]: unknown step ${s?.flow} #${s?.step}`);
+    if (!STEP_VERDICTS.includes(s?.verdict)) errors.push(`steps[${i}]: verdict must be one of ${STEP_VERDICTS.join(", ")}`);
+  });
+
+  for (const f of results.flows) {
+    for (const s of f.steps) {
+      if (s.status === "failed" && !findings.some((x) => x.flow === f.id && x.step === s.index))
+        warnings.push(`failed step ${f.id} #${s.index} "${s.name}" has no finding (triage it)`);
+      if (s.screenshot && !steps.some((x) => x.flow === f.id && x.step === s.index)) warnings.push(`step ${f.id} #${s.index} was not judged`);
+    }
+    if ((f.status === "failed" || f.status === "error") && !f.steps.some((s) => s.status === "failed") && !findings.some((x) => x.flow === f.id))
+      warnings.push(`flow ${f.id} ${f.status} with no finding (triage it)`);
+  }
+  return { errors, warnings };
+}
+
+export function buildReport(runDir, { quiet = false } = {}) {
+  const results = JSON.parse(readFileSync(path.join(runDir, "results.json"), "utf8"));
+  const jPath = path.join(runDir, "judgments.json");
+  let judgments = null;
+  let errors = [];
+  let warnings = [];
+  if (existsSync(jPath)) {
+    try {
+      judgments = JSON.parse(readFileSync(jPath, "utf8"));
+    } catch (e) {
+      errors.push(`judgments.json is not valid JSON: ${e.message}`);
+    }
+    if (judgments) ({ errors, warnings } = validateJudgments(judgments, results, runDir));
+  } else if (!quiet) warnings.push("no judgments.json yet: the report shows scripted results only");
+
+  const prevJ = results.run.previousRun ? readJson(path.join(runDir, "..", results.run.previousRun, "judgments.json")) : null;
+  const prevKeys = new Set((prevJ?.findings ?? []).map(findingKey));
+  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors }));
+  return { errors, warnings };
+}
+
+const findingKey = (f) => `${f.flow ?? ""}|${String(f.title ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`;
+
+// ------------------------------------------------------------------ html
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+const sec = (ms) => (ms == null ? "–" : ms >= 60_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${(ms / 1000).toFixed(1)}s`);
+const VERDICT_LABEL = { pass: "Pass", "pass-with-issues": "Pass with issues", fail: "Fail", inconclusive: "Inconclusive" };
+const VERDICT_TONE = { pass: "ok", "pass-with-issues": "warn", fail: "bad", inconclusive: "neutral" };
+const SOURCE_LABEL = { check: "scripted check failed", agent: "agent-judged", network: "from captured requests", console: "from console errors" };
+const SEV_TONE = { blocker: "bad", major: "warn", minor: "neutral", info: "neutral" };
+
+function html(r, j, { prevKeys, hasPrev, errors }) {
+  const run = r.run;
+  const allSteps = r.flows.flatMap((f) => f.steps.map((s) => ({ f, s })));
+  const slowest = allSteps.reduce((a, b) => (!a || b.s.ms > a.s.ms ? b : a), null);
+  const stepJ = new Map((j?.steps ?? []).map((s) => [`${s.flow}#${s.step}`, s]));
+  const findings = [...(j?.findings ?? [])].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+  const sevCount = (s) => findings.filter((f) => f.severity === s).length;
+  const verdict = j?.verdict;
+  const badge = verdict
+    ? `<span class="pill big ${VERDICT_TONE[verdict]}">${VERDICT_LABEL[verdict]}</span>`
+    : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${r.gate.status === "passed" ? "Checks passed · not judged yet" : "Checks failed · not judged yet"}</span>`;
+  const isNew = (f) => hasPrev && !prevKeys.has(findingKey(f));
+
+  const card = (label, value, sub = "") => `<div class="metric"><div class="lbl">${label}</div><div class="val">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+  const metrics = [
+    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : ""}</span>`),
+    j ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, "blocker · major · minor") : card("Findings", "–", "waiting for the agent"),
+    r.diff
+      ? card("Vs last run", `+${r.diff.newFailures.length}`, `new failures · <span class="t-ok">${r.diff.fixed.length} fixed</span>`)
+      : card("Vs last run", "–", "first run"),
+    slowest ? card("Slowest step", sec(slowest.s.ms), esc(`${slowest.f.id} › ${slowest.s.name}`)) : card("Slowest step", "–"),
+  ].join("");
+
+  const findingRows = findings.length
+    ? findings
+        .map((f) => {
+          const ev = (f.evidence ?? []).find((e) => /\.(png|jpe?g|webp)$/i.test(e));
+          const where = [f.flow && (f.step != null ? `${f.flow} › #${f.step} ${r.flows.find((x) => x.id === f.flow)?.steps.find((s) => s.index === f.step)?.name ?? ""}` : f.flow), f.category, SOURCE_LABEL[f.source]].filter(Boolean).join(" · ");
+          return `<div class="row"><span class="pill ${SEV_TONE[f.severity]}">${esc(cap(f.severity))}</span>
+<div class="grow"><div>${esc(f.title)}</div><div class="lbl small">${esc(where)}</div>${f.detail ? `<details><summary class="lbl small">details</summary><div class="small pre">${esc(f.detail)}</div></details>` : ""}</div>
+${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thumb" src="${esc(ev)}" alt="evidence" loading="lazy">` : ""}</div>`;
+        })
+        .join("")
+    : `<div class="lbl small">${j ? "No findings." : "The agent hasn't judged this run yet. Scripted results are below."}</div>`;
+
+  const flowCards = r.flows
+    .map((f) => {
+      const failedAt = f.steps.find((s) => s.status === "failed");
+      const status =
+        f.status === "passed" ? `<span class="pill ok">Passed</span>` : f.status === "skipped" ? `<span class="pill neutral">Skipped</span>` : `<span class="pill bad">${failedAt ? `Failed at step ${failedAt.index}` : f.status === "error" ? "Error" : "Failed"}</span>`;
+      const steps = f.steps
+        .map((s) => {
+          const sj = stepJ.get(`${f.id}#${s.index}`);
+          const ic = s.status === "failed" ? `<span class="t-bad">✕</span>` : sj?.verdict === "issue" || sj?.verdict === "fail" ? `<span class="t-warn">!</span>` : s.status === "skipped" ? "–" : `<span class="t-ok">✓</span>`;
+          const note = sj?.note ?? (s.status === "failed" ? "Check failed" : sj ? "" : "not judged");
+          const shots = [s.screenshot, ...s.snaps.map((x) => x.screenshot)].filter(Boolean);
+          return `<div class="step"><div class="shotwrap">${shots[0] ? `<img class="shot${s.status === "failed" ? " failed" : ""}" src="${esc(shots[0])}" alt="${esc(s.name)}" loading="lazy">` : `<div class="shot empty">no screenshot</div>`}${shots.length > 1 ? `<span class="more">+${shots.length - 1}</span>` : ""}</div>
+<div class="small">${ic} ${s.index} ${esc(s.name)} <span class="lbl">${sec(s.ms)}</span></div><div class="lbl small">${esc(note)}</div>${shots
+            .slice(1)
+            .map((x) => `<img class="hidden-shot" src="${esc(x)}" alt="extra">`)
+            .join("")}</div>`;
+        })
+        .join("");
+      const detail = f.steps
+        .filter((s) => s.status === "failed" || s.console.some((m) => m.type === "error") || s.failedRequests.length)
+        .map((s) => {
+          const lines = [`#${s.index} ${s.name}`];
+          if (s.expect) lines.push(`expect: ${s.expect}`);
+          if (s.error) lines.push(`error: ${s.error}`);
+          for (const m of s.console.filter((m) => m.type === "error").slice(0, 5)) lines.push(`console: ${m.text}`);
+          for (const q of s.failedRequests.slice(0, 5)) lines.push(`network: ${q.method ?? ""} ${String(q.url).replace(/\?.*$/, "")} → ${q.status || q.error || "failed"}`);
+          return esc(lines.join("\n"));
+        })
+        .join("\n\n");
+      const flowErr = !failedAt && f.error ? esc(`error: ${f.error}`) : "";
+      const arts = (f.artifacts ?? []).map((a) => (a.path ? `<a href="${esc(a.path)}">${esc(a.name)}</a>` : `<span class="t-bad">${esc(a.name)}: ${esc(a.error)}</span>`)).join(" · ");
+      const load = f.load ? loadTable(f.load) : "";
+      return `<div class="card" id="flow-${esc(f.id)}"><div class="head"><div><b>${esc(f.id)}</b> <span class="lbl">· ${esc(f.title)} · ${f.steps.length} steps · ${sec(f.ms)}${f.scriptState && f.scriptState !== "ok" ? ` · script ${esc(f.scriptState)}` : ""}</span></div>${status}</div>
+${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr ? `<pre class="mono">${[detail, flowErr].filter(Boolean).join("\n\n")}</pre>` : ""}${f.errorScreenshot ? `<img class="thumb" src="${esc(f.errorScreenshot)}" alt="flow error">` : ""}${arts ? `<div class="lbl small">Artifacts: ${arts}</div>` : ""}${load}</div>`;
+    })
+    .join("");
+
+  const net = r.network.length
+    ? `<div class="card"><b>Failed requests</b>${r.network
+        .slice(0, 15)
+        .map((n) => `<div class="row small"><span class="mono">${esc(n.method)} ${esc(n.url)}</span><span class="grow"></span><span class="pill bad">${esc(n.status || n.error || "failed")}</span><span class="lbl">×${n.count}</span></div>`)
+        .join("")}</div>`
+    : "";
+  const notRun = r.notRun.length ? `<div class="card"><b>Not run</b>${r.notRun.map((n) => `<div class="row small">${esc(n.id)} <span class="lbl">${esc(n.reason)}</span></div>`).join("")}</div>` : "";
+  const errBox = errors.length ? `<div class="card warnbox"><b>judgments.json has problems, so it's not shown</b><pre class="mono">${esc(errors.join("\n"))}</pre></div>` : "";
+
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QA report: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
+<div class="card"><div class="head"><div><div class="h1">QA report: ${esc(run.repo)}</div>
+<div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)} · ${esc(run.mode)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
+<div class="metrics">${metrics}</div></div>
+${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
+<div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
+${flowCards}${net}${notRun}
+<div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.k6 ?? "")}</div>
+</main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
+<script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
+document.querySelectorAll("img.shot,img.thumb,img.hidden-shot").forEach(el=>el.addEventListener("click",()=>{i.src=el.src;c.textContent=el.getAttribute("src");d.showModal()}));
+document.querySelectorAll(".more").forEach(el=>el.addEventListener("click",()=>{const h=el.closest(".step").querySelector(".hidden-shot");if(h)h.click()}));
+d.addEventListener("click",()=>d.close());</script></body></html>`;
+}
+
+function loadTable(l) {
+  const v = (m, unit = "ms") => (m == null ? "–" : unit === "ms" ? `${Math.round(m)} ms` : Number(m).toFixed(3));
+  const row = (k, unit) => (l[k] ? `<tr><td>${k}</td><td>${v(l[k].p75, unit)}</td><td>${v(l[k].p95, unit)}</td><td>${v(l[k].max, unit)}</td></tr>` : "");
+  return `<table class="load"><tr><th>Load (${l.vus ?? "?"} VUs, ${l.iterations ?? "?"} iterations${l.checks ? `, checks ${Math.round(l.checks.rate * 100)}%` : ""})</th><th>p75</th><th>p95</th><th>max</th></tr>${row("LCP")}${row("FCP")}${row("INP")}${row("TTFB")}${row("CLS", "")}${row("iteration")}</table>`;
+}
+
+const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
+
+const CSS = `
+:root{--bg:#f7f7f5;--card:#fff;--text:#1f1f1d;--muted:#6b6a66;--border:rgba(0,0,0,.09);--neutral:#efeee9;
+--ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#854f0b;--acc-bg:#e6f1fb;--acc:#185fa5;--radius:8px}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1f1f1e;--text:#ecebe6;--muted:#9c9a93;--border:rgba(255,255,255,.08);--neutral:#2a2a28;
+--ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#0c447c;--acc:#b5d4f4}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px}.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 20px;margin-bottom:12px}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px}.h1{font-size:20px;font-weight:500}
+.lbl{color:var(--muted);font-size:13px}.small{font-size:12px}.grow{flex:1;min-width:0}.mono,pre{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px;white-space:pre-wrap;color:var(--muted);margin:12px 0 0}
+.pre{white-space:pre-wrap}.pill{font-size:12px;padding:2px 8px;border-radius:var(--radius);white-space:nowrap}.pill.big{font-size:14px;padding:4px 12px}
+.ok{background:var(--ok-bg);color:var(--ok)}.bad{background:var(--bad-bg);color:var(--bad)}.warn{background:var(--warn-bg);color:var(--warn)}
+.neutral{background:var(--neutral);color:var(--muted)}.accent{background:var(--acc-bg);color:var(--acc)}.t-ok{color:var(--ok)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}.metric{background:var(--neutral);border-radius:var(--radius);padding:10px 12px}
+.metric .val{font-size:20px;font-weight:500}.metric .sub{font-size:12px;color:var(--muted)}
+.voice{font-family:Georgia,"Times New Roman",serif;font-size:16px;line-height:1.6;margin-top:4px}
+.row{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--border)}
+.thumb{width:96px;aspect-ratio:16/10;object-fit:cover;object-position:top;border-radius:6px;border:1px solid var(--border);cursor:zoom-in}
+.steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.shotwrap{position:relative}.shot{width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top;border-radius:6px;border:1px solid var(--border);cursor:zoom-in;display:block;background:var(--neutral)}
+.shot.failed{outline:2px solid var(--bad)}.shot.empty{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;cursor:default}
+.more{position:absolute;right:6px;bottom:6px;background:var(--card);border-radius:6px;font-size:11px;padding:1px 6px;cursor:pointer}.hidden-shot{display:none}
+.step .small{margin-top:4px}details summary{cursor:pointer}.warnbox{border-color:var(--warn)}
+table.load{margin-top:12px;border-collapse:collapse;font-size:13px;width:100%}table.load td,table.load th{text-align:left;padding:4px 8px;border-top:1px solid var(--border)}
+table.load th{font-weight:500}.foot{padding:4px}a{color:var(--acc)}
+dialog{border:none;border-radius:12px;padding:8px;max-width:95vw;max-height:95vh;background:var(--card)}dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog img{max-width:92vw;max-height:85vh;display:block}
+@media (max-width:700px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}`;

@@ -1,0 +1,43 @@
+{
+  "name": "qa-assist",
+  "version": "0.1.0",
+  "description": "Scripted browser QA with k6, judged by your coding agent (Claude Code, Codex, Hermes). You write what to test; the agent writes the k6 scripts, runs them, reviews the screenshots and writes the report.",
+  "type": "module",
+  "bin": {
+    "qa-assist": "bin/qa-assist.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "runtime",
+    "templates",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "qa",
+    "k6",
+    "browser-testing",
+    "e2e",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "visual-testing"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sudipnext/qa-assist.git"
+  },
+  "homepage": "https://github.com/sudipnext/qa-assist#readme",
+  "bugs": {
+    "url": "https://github.com/sudipnext/qa-assist/issues"
+  }
+}

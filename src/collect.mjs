@@ -1,0 +1,235 @@
+// Turn raw flow results (k6 events) into the run dir's machine outputs:
+//   results.json  facts for the agent and the report (schema below is a contract; don't rename fields)
+//   summary.md    short human/agent overview
+//   review.md     the agent's judging worksheet (one entry per step)
+//   report.html   the visual report (scripted results only until the agent adds judgments.json)
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { buildReport } from "./report.mjs";
+
+export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreRequests = [] }) {
+  const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
+  const gate = {
+    status: appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") ? "failed" : "passed",
+    total: outFlows.length,
+    passed: outFlows.filter((f) => f.status === "passed").length,
+    failed: outFlows.filter((f) => f.status === "failed" || f.status === "error").length,
+    skipped: outFlows.filter((f) => f.status === "skipped").length,
+    appFailed: !!appFailed,
+  };
+  const prev = run.previousRun ? readJson(path.join(runDir, "..", run.previousRun, "results.json")) : null;
+  const results = {
+    schema: 1,
+    run,
+    gate,
+    flows: outFlows,
+    notRun,
+    network: aggregateNetwork(outFlows),
+    console: aggregateConsole(outFlows),
+    diff: prev ? diffRuns(prev, outFlows) : null,
+  };
+  writeFileSync(path.join(runDir, "results.json"), JSON.stringify(results, null, 2));
+  writeFileSync(path.join(runDir, "summary.md"), summaryMd(results));
+  writeFileSync(path.join(runDir, "review.md"), reviewMd(results));
+  buildReport(runDir, { quiet: true });
+  return results;
+}
+
+function shapeFlow(r, runDir, ignoreRequests) {
+  const keep = (q) => !ignoreRequests.some((p) => String(q.url).includes(p));
+  const steps = [];
+  for (const e of r.events) {
+    if (e.type === "step") {
+      steps.push({
+        index: e.index,
+        name: e.name,
+        status: e.status,
+        ms: e.ms,
+        error: e.error,
+        expect: e.expect,
+        screenshot: e.screenshot,
+        url: e.url,
+        title: e.title,
+        text: e.text,
+        console: e.console ?? [],
+        failedRequests: (e.failedRequests ?? []).filter(keep),
+        snaps: [],
+        notes: [],
+      });
+    }
+  }
+  for (const e of r.events) {
+    if (e.type !== "snap" && e.type !== "note") continue;
+    // snap()/note() run inside a step, so stepIndex already points at that step.
+    const s = steps.find((x) => x.index === e.index);
+    if (!s) continue;
+    if (e.type === "snap") s.snaps.push({ label: e.label, screenshot: e.screenshot });
+    else s.notes.push(e.text);
+  }
+  const errShot = `screens/${r.id}/flow-error.png`;
+  const flowErrorShot = existsSync(path.join(runDir, errShot)) ? errShot : undefined;
+  return {
+    id: r.id,
+    title: r.title,
+    tags: r.tags,
+    spec: r.spec,
+    script: r.script,
+    scriptState: r.scriptState,
+    status: r.status,
+    error: r.error,
+    ms: r.ms,
+    steps,
+    errorScreenshot: flowErrorShot,
+    artifacts: r.artifacts,
+    k6: r.k6,
+    load: r.load,
+  };
+}
+
+function aggregateNetwork(flows) {
+  const map = new Map();
+  for (const f of flows)
+    for (const s of f.steps)
+      for (const req of s.failedRequests) {
+        const url = String(req.url).replace(/\?.*$/, "");
+        const key = `${req.method ?? "GET"} ${url} ${req.status}`;
+        const e = map.get(key) ?? { method: req.method ?? "GET", url, status: req.status, error: req.error, count: 0, where: [] };
+        e.count++;
+        if (e.where.length < 10) e.where.push(`${f.id}#${s.index}`);
+        map.set(key, e);
+      }
+  return [...map.values()].sort((a, b) => b.count - a.count);
+}
+
+function aggregateConsole(flows) {
+  const map = new Map();
+  for (const f of flows)
+    for (const s of f.steps)
+      for (const m of s.console) {
+        if (m.type !== "error") continue;
+        const text = m.text.slice(0, 300);
+        const e = map.get(text) ?? { text, count: 0, where: [] };
+        e.count++;
+        if (e.where.length < 10) e.where.push(`${f.id}#${s.index}`);
+        map.set(text, e);
+      }
+  return [...map.values()].sort((a, b) => b.count - a.count);
+}
+
+const failKey = (f, s) => (s ? `${f.id}#${s.index} ${s.name}` : `${f.id}`);
+function failures(flows) {
+  const keys = new Set();
+  for (const f of flows) {
+    const failedSteps = f.steps.filter((s) => s.status === "failed");
+    if (failedSteps.length) failedSteps.forEach((s) => keys.add(failKey(f, s)));
+    else if (f.status === "failed" || f.status === "error") keys.add(failKey(f));
+  }
+  return keys;
+}
+function diffRuns(prev, flows) {
+  const before = failures(prev.flows ?? []);
+  const now = failures(flows);
+  const ranBefore = new Set((prev.flows ?? []).map((f) => f.id));
+  return {
+    previousRun: prev.run?.id,
+    newFailures: [...now].filter((k) => !before.has(k)),
+    stillFailing: [...now].filter((k) => before.has(k)),
+    // Fixed = failed last time and its flow ran to a pass now (a skipped flow proves nothing).
+    fixed: [...before].filter((k) => !now.has(k) && flows.some((f) => f.id === k.split("#")[0].split(" ")[0] && f.status === "passed")),
+    notRetested: [...before].filter((k) => !now.has(k) && !flows.some((f) => f.id === k.split("#")[0].split(" ")[0] && f.status === "passed")),
+    notComparable: flows.filter((f) => !ranBefore.has(f.id)).map((f) => f.id),
+  };
+}
+
+const sec = (ms) => `${(ms / 1000).toFixed(1)}s`;
+const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+
+function summaryMd(r) {
+  const L = [];
+  const { run, gate } = r;
+  L.push(`# QA run ${run.id}`);
+  L.push("");
+  L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
+  L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
+  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
+  L.push("");
+  L.push("| Flow | Status | Steps | Time | Error |");
+  L.push("|---|---|---|---|---|");
+  for (const f of r.flows)
+    L.push(`| ${f.id} | ${f.status} | ${f.steps.filter((s) => s.status === "passed").length}/${f.steps.length} | ${sec(f.ms)} | ${cell(f.error?.split("\n")[0]?.slice(0, 160))} |`);
+  if (r.notRun.length) {
+    L.push("", "## Not run");
+    for (const n of r.notRun) L.push(`- ${n.id}: ${n.reason}`);
+  }
+  if (r.diff) {
+    L.push("", `## Compared with ${r.diff.previousRun}`);
+    L.push(`- New failures: ${r.diff.newFailures.length ? r.diff.newFailures.join("; ") : "none"}`);
+    L.push(`- Fixed: ${r.diff.fixed.length ? r.diff.fixed.join("; ") : "none"}`);
+    if (r.diff.stillFailing.length) L.push(`- Still failing: ${r.diff.stillFailing.join("; ")}`);
+    if (r.diff.notRetested.length) L.push(`- Failed last time, not retested (skipped or not run): ${r.diff.notRetested.join("; ")}`);
+  }
+  if (r.network.length) {
+    L.push("", "## Failed requests");
+    for (const n of r.network.slice(0, 20)) L.push(`- ${n.method} ${n.url} → ${n.status || n.error || "failed"} ×${n.count} (${n.where.join(", ")})`);
+  }
+  if (r.console.length) {
+    L.push("", "## Console errors");
+    for (const m of r.console.slice(0, 20)) L.push(`- ×${m.count} \`${m.text.replace(/`/g, "'")}\` (${m.where.join(", ")})`);
+  }
+  const loads = r.flows.filter((f) => f.load);
+  if (loads.length) {
+    L.push("", "## Load", "", "| Flow | VUs | Iterations | LCP p75 | CLS p75 | INP p75 | Checks |", "|---|---|---|---|---|---|---|");
+    const v = (x, unit = "ms") => (x == null ? "–" : unit === "ms" ? `${Math.round(x)} ms` : x.toFixed(3));
+    for (const f of loads) {
+      const l = f.load ?? {};
+      L.push(`| ${f.id} | ${l.vus ?? "–"} | ${l.iterations ?? "–"} | ${v(l.LCP?.p75)} | ${v(l.CLS?.p75, "")} | ${v(l.INP?.p75)} | ${l.checks ? `${Math.round(l.checks.rate * 100)}%` : "–"} |`);
+    }
+  }
+  L.push("");
+  return L.join("\n");
+}
+
+function reviewMd(r) {
+  const L = [];
+  L.push(`# Review worksheet: ${r.run.id}`);
+  L.push("");
+  L.push("Agent: for every step below, open the screenshot with your image tool and compare it with `expect`,");
+  L.push("the flow spec's *What good looks like* and *Watch for*, and the console/network lines. Record the result");
+  L.push("in `judgments.json` (format: qa-assist/AGENTS.md), then run `qa-assist report`. Failed scripted checks");
+  L.push("are facts: triage them, never mark them as passing.");
+  L.push("");
+  L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
+  for (const f of r.flows) {
+    L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
+    if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: \`qa-assist/${f.script}\`${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
+    if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
+    for (const s of f.steps) {
+      L.push("", `### ${f.id} #${s.index} ${s.name}: ${s.status} (${sec(s.ms)})`);
+      L.push(`- [ ] judged`);
+      if (s.expect) L.push(`- expect: ${s.expect}`);
+      if (s.screenshot) L.push(`- screenshot: \`${s.screenshot}\``);
+      for (const sn of s.snaps) L.push(`- extra screenshot (${sn.label}): \`${sn.screenshot}\``);
+      if (s.url) L.push(`- page: ${s.url}${s.title ? ` · "${s.title}"` : ""}`);
+      if (s.error) L.push(`- error: ${s.error.replace(/\n/g, " ⏎ ").slice(0, 600)}`);
+      const errs = s.console.filter((m) => m.type === "error");
+      if (errs.length) L.push(`- console errors (${errs.length}): ${errs.slice(0, 5).map((m) => `\`${m.text.slice(0, 160).replace(/`/g, "'")}\``).join("; ")}`);
+      if (s.failedRequests.length) L.push(`- failed requests (${s.failedRequests.length}): ${s.failedRequests.slice(0, 5).map((q) => `${q.method} ${q.url.replace(/\?.*$/, "")} → ${q.status || q.error}`).join("; ")}`);
+      for (const n of s.notes) L.push(`- note: ${n}`);
+    }
+    for (const a of f.artifacts ?? []) L.push(`- artifact ${a.name}: ${a.path ? `\`${a.path}\` (${a.bytes} bytes${a.contentType ? `, ${a.contentType}` : ""})` : `download failed: ${a.error}`}`);
+  }
+  if (r.notRun.length) {
+    L.push("", "## Not run (write or refresh these scripts)");
+    for (const n of r.notRun) L.push(`- ${n.id}: ${n.reason}`);
+  }
+  L.push("");
+  return L.join("\n");
+}
+
+function readJson(p) {
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}

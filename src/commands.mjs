@@ -1,0 +1,240 @@
+// init / update / new / flows / stamp / doctor / install-skill
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { isUp } from "./app.mjs";
+import { listFlows, stampScript } from "./flows.mjs";
+import { c, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, SECRET_KEY_RE, UsageError, which } from "./util.mjs";
+
+const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
+const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.js");
+const SKILL_DIR = path.join(PKG_ROOT, "skills", "qa-assist");
+/** Files owned by qa-assist (refreshed by `update`); everything else in qa-assist/ belongs to the repo. */
+const MANAGED = ["AGENTS.md", "lib/qa.js", "flows/_template.md"];
+
+// ---------------------------------------------------------------- init
+
+export function cmdInit(argv) {
+  const args = parseArgs(argv, { force: "bool", "link-agents": "bool", dir: "string", help: "bool" });
+  if (args.help)
+    return console.log(`qa-assist init [--dir <repo root>] [--force] [--link-agents]
+
+Creates <repo>/qa-assist/ (config, agent instructions, k6 runtime, flow template).
+--force        overwrite existing files
+--link-agents  add a one-line pointer to qa-assist/AGENTS.md in the repo's AGENTS.md / CLAUDE.md`), 0;
+  const root = path.resolve(args.dir ?? git(["rev-parse", "--show-toplevel"], process.cwd()) ?? process.cwd());
+  const qaDir = path.join(root, QA_DIR_NAME);
+  const created = [];
+  const kept = [];
+  copyTree(TEMPLATE_DIR, qaDir, (rel, from, to) => {
+    const shown = rel.replace(/(^|\/)_gitignore$/, "$1.gitignore");
+    if (existsSync(to) && !args.force) return kept.push(shown), false;
+    created.push(shown);
+    return true;
+  });
+  const lib = path.join(qaDir, "lib", "qa.js");
+  if (!existsSync(lib) || args.force) {
+    mkdirSync(path.dirname(lib), { recursive: true });
+    copyFileSync(RUNTIME, lib);
+    created.push("lib/qa.js");
+  } else kept.push("lib/qa.js");
+  writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
+
+  console.log(`${c.green("✓")} ${path.relative(process.cwd(), qaDir) || "."}/  (qa-assist ${PKG.version})`);
+  for (const f of created) console.log(`  + ${f}`);
+  if (kept.length) console.log(c.dim(`  kept ${kept.length} existing file(s); use --force to overwrite`));
+  if (args["link-agents"]) linkAgents(root);
+  console.log(`
+Next:
+  1. Fill in qa-assist/qa.config.json (how to start the app, base URL).
+  2. cp qa-assist/.env.qa.example qa-assist/.env.qa  (test logins/keys; gitignored).
+  3. Describe what to test in qa-assist/flows/<id>.md (copy flows/_template.md).
+  4. Ask your agent: "Start doing QA" (it follows qa-assist/AGENTS.md).
+  Check the setup any time with: qa-assist doctor`);
+  return 0;
+}
+
+function linkAgents(root) {
+  const line = `\n## QA\nFor QA ("start doing QA", "QA this branch"), read and follow \`qa-assist/AGENTS.md\`.\n`;
+  for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+    const p = path.join(root, name);
+    if (name === "CLAUDE.md" && !existsSync(p)) continue;
+    if (existsSync(p) && readFileSync(p, "utf8").includes("qa-assist/AGENTS.md")) continue;
+    appendFileSync(p, existsSync(p) ? line : `# Agent notes${line}`);
+    console.log(`  linked ${name}`);
+  }
+}
+
+function copyTree(from, to, shouldWrite) {
+  for (const name of readdirSync(from)) {
+    const src = path.join(from, name);
+    // npm drops .gitignore files from packages, so the template stores it as _gitignore.
+    const dst = path.join(to, name === "_gitignore" ? ".gitignore" : name);
+    if (statSync(src).isDirectory()) {
+      mkdirSync(dst, { recursive: true });
+      copyTree(src, dst, (rel, a, b) => shouldWrite(path.join(name, rel), a, b));
+    } else if (shouldWrite(name, src, dst)) {
+      mkdirSync(path.dirname(dst), { recursive: true });
+      copyFileSync(src, dst);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- update
+
+export function cmdUpdate(argv) {
+  const args = parseArgs(argv, { help: "bool" });
+  if (args.help) return console.log("qa-assist update\n\nRefresh the files qa-assist owns: " + MANAGED.join(", ")), 0;
+  const qaDir = findQaDir();
+  const old = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : "?";
+  for (const rel of MANAGED) {
+    const src = rel === "lib/qa.js" ? RUNTIME : path.join(TEMPLATE_DIR, rel);
+    mkdirSync(path.dirname(path.join(qaDir, rel)), { recursive: true });
+    copyFileSync(src, path.join(qaDir, rel));
+    console.log(`  ↻ ${rel}`);
+  }
+  writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
+  console.log(`${c.green("✓")} qa-assist ${old} → ${PKG.version}`);
+  return 0;
+}
+
+// ---------------------------------------------------------------- new
+
+export function cmdNew(argv) {
+  const args = parseArgs(argv, { title: "string", help: "bool" });
+  const id = args._[0];
+  if (args.help || !id) return console.log("qa-assist new <id> [--title \"…\"]\n\nCreate qa-assist/flows/<id>.md from the template."), args.help ? 0 : 2;
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new UsageError("flow id: lowercase letters, digits and dashes");
+  const qaDir = findQaDir();
+  const dst = path.join(qaDir, "flows", `${id}.md`);
+  if (existsSync(dst)) throw new UsageError(`${path.relative(process.cwd(), dst)} already exists`);
+  const tpl = readFileSync(path.join(qaDir, "flows", "_template.md"), "utf8");
+  writeFileSync(dst, tpl.replace(/^id: .*$/m, `id: ${id}`).replace(/^title: .*$/m, `title: ${args.title ?? id.replace(/-/g, " ")}`));
+  console.log(`${c.green("✓")} ${path.relative(process.cwd(), dst)}`);
+  return 0;
+}
+
+// ---------------------------------------------------------------- flows / stamp
+
+export function cmdFlows(argv) {
+  const args = parseArgs(argv, { json: "bool", help: "bool" });
+  if (args.help) return console.log("qa-assist flows [--json]\n\nList flows and their script state: ok, missing-script, stale, unstamped, no-spec."), 0;
+  const qaDir = findQaDir();
+  const flows = listFlows(qaDir);
+  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, state, spec, script }) => ({ id, title, tags, requires, state, spec: spec && path.relative(qaDir, spec), script: script && path.relative(qaDir, script) })), null, 2)), 0;
+  if (!flows.length) return console.log("no flows yet: add qa-assist/flows/<id>.md (qa-assist new <id>)"), 0;
+  const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, "no-spec": c.dim };
+  const w = Math.max(...flows.map((f) => f.id.length));
+  for (const f of flows) console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${c.dim(f.title)}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}`);
+  const todo = flows.filter((f) => f.state !== "ok" && f.state !== "no-spec");
+  if (todo.length) console.log(c.dim(`\n${todo.length} flow(s) need a script written or refreshed; then run \`qa-assist stamp <id>\``));
+  return 0;
+}
+
+export function cmdStamp(argv) {
+  const args = parseArgs(argv, { all: "bool", help: "bool" });
+  if (args.help || (!args.all && !args._.length)) return console.log("qa-assist stamp <id…> | --all\n\nMark scripts as written from the current version of their flow spec."), args.help ? 0 : 2;
+  const qaDir = findQaDir();
+  const flows = listFlows(qaDir);
+  const pick = args.all ? flows.filter((f) => f.script) : args._.map((id) => flows.find((f) => f.id === id) ?? (() => { throw new UsageError(`unknown flow ${id}`); })());
+  for (const f of pick) console.log(`${c.green("✓")} ${stampScript(f)}`);
+  return 0;
+}
+
+// ---------------------------------------------------------------- doctor
+
+export async function cmdDoctor(argv) {
+  const args = parseArgs(argv, { help: "bool" });
+  if (args.help) return console.log("qa-assist doctor\n\nCheck k6, a Chromium browser, the config, .env.qa key names (never values), the app and the flows."), 0;
+  let bad = 0;
+  const ok = (m) => console.log(`${c.green("✓")} ${m}`);
+  const warn = (m) => console.log(`${c.yellow("!")} ${m}`);
+  const fail = (m) => (bad++, console.log(`${c.red("✗")} ${m}`));
+
+  const nodeMajor = Number(process.versions.node.split(".")[0]);
+  nodeMajor >= 20 ? ok(`node ${process.versions.node}`) : fail(`node ${process.versions.node}: need >= 20`);
+  if (which("k6")) {
+    const v = execFileSync("k6", ["version"], { encoding: "utf8" }).split("\n")[0].trim();
+    const major = Number(/v(\d+)\./.exec(v)?.[1] ?? 0);
+    major >= 1 ? ok(v) : fail(`${v}: need k6 >= 1.0 (k6/browser)`);
+  } else fail("k6 not found: https://grafana.com/docs/k6/latest/set-up/install-k6/");
+
+  const qaDir = findQaDir(process.cwd(), { required: false });
+  if (!qaDir) {
+    fail("no qa-assist/ in this repo: run `qa-assist init`");
+    return 1;
+  }
+  let config;
+  try {
+    config = loadConfig(qaDir);
+    ok(`config ${path.relative(process.cwd(), path.join(qaDir, "qa.config.json"))}`);
+  } catch (e) {
+    fail(e.message);
+    return 1;
+  }
+  const browser = findBrowser(config);
+  browser ? ok(`browser ${browser}`) : fail("no Chrome/Chromium found: install one or set browser.executablePath in qa.config.json");
+
+  const ver = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : null;
+  ver === PKG.version ? ok(`runtime lib ${ver}`) : warn(`qa-assist/lib is from ${ver ?? "an unknown version"}, CLI is ${PKG.version}: run \`qa-assist update\``);
+
+  const envPath = path.join(qaDir, ".env.qa");
+  const env = parseEnvFile(envPath);
+  if (!existsSync(envPath)) warn(".env.qa missing (cp qa-assist/.env.qa.example qa-assist/.env.qa) — fine if no flow needs secrets");
+  else {
+    const keys = Object.entries(env).filter(([, v]) => v !== "").map(([k]) => k);
+    ok(`.env.qa sets: ${keys.length ? keys.map((k) => (SECRET_KEY_RE.test(k) ? `${k} (secret)` : k)).join(", ") : "nothing"}`);
+  }
+  const ignored = git(["check-ignore", "-q", envPath], qaDir) !== null;
+  if (git(["rev-parse", "--is-inside-work-tree"], qaDir) === "true" && !ignored) fail("qa-assist/.env.qa is NOT gitignored");
+
+  const up = await isUp(config.app.baseUrl, config.app.healthPath);
+  if (up) ok(`app is up at ${config.app.baseUrl}`);
+  else if (config.app.start) warn(`app not up at ${config.app.baseUrl}; \`qa-assist run\` will start it with: ${config.app.start}`);
+  else fail(`app not up at ${config.app.baseUrl} and qa.config.json has no app.start`);
+
+  const flows = listFlows(qaDir);
+  if (!flows.length) warn("no flows yet: add qa-assist/flows/<id>.md");
+  for (const f of flows) {
+    const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
+    if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
+    else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}.k6.js)`);
+    else if (f.state !== "ok") warn(`flow ${f.id}: script ${f.state}`);
+    if (missing.length) warn(`flow ${f.id}: needs ${missing.join(", ")} in .env.qa (it will skip)`);
+  }
+  console.log(bad ? c.red(`\n${bad} problem(s)`) : c.green("\nready"));
+  return bad ? 1 : 0;
+}
+
+// ---------------------------------------------------------------- install-skill
+
+const SKILL_HOMES = {
+  claude: path.join(os.homedir(), ".claude", "skills"),
+  codex: path.join(os.homedir(), ".codex", "skills"),
+  hermes: path.join(os.homedir(), ".hermes", "skills"),
+  agents: path.join(os.homedir(), ".agents", "skills"),
+};
+
+export function cmdInstallSkill(argv) {
+  const args = parseArgs(argv, { agent: "list", project: "bool", help: "bool" });
+  if (args.help)
+    return console.log(`qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]
+
+Copy the qa-assist skill into each agent's skills folder (default: every agent whose folder exists).
+--project  install into ./.claude/skills and ./.agents/skills of the current repo instead`), 0;
+  const targets = args.project
+    ? [path.join(process.cwd(), ".claude", "skills"), path.join(process.cwd(), ".agents", "skills")]
+    : (args.agent?.length ? args.agent : Object.keys(SKILL_HOMES).filter((a) => existsSync(path.dirname(SKILL_HOMES[a])))).map((a) => {
+        if (!SKILL_HOMES[a]) throw new UsageError(`unknown agent ${a} (claude, codex, hermes, agents)`);
+        return SKILL_HOMES[a];
+      });
+  if (!targets.length) throw new UsageError("no agent folders found (~/.claude, ~/.codex, ~/.hermes, ~/.agents); pass --agent");
+  for (const t of targets) {
+    const dst = path.join(t, "qa-assist");
+    mkdirSync(dst, { recursive: true });
+    cpSync(SKILL_DIR, dst, { recursive: true });
+    console.log(`${c.green("✓")} ${dst}`);
+  }
+  return 0;
+}

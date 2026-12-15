@@ -1,0 +1,49 @@
+#!/usr/bin/env node
+// qa-assist: scripted browser QA with k6, judged by your coding agent.
+import { cmdDoctor, cmdFlows, cmdInit, cmdInstallSkill, cmdNew, cmdStamp, cmdUpdate } from "../src/commands.mjs";
+import { cmdReport } from "../src/report.mjs";
+import { cmdRun } from "../src/run.mjs";
+import { c, PKG, UsageError } from "../src/util.mjs";
+
+const HELP = `qa-assist ${PKG.version}: scripted browser QA with k6, judged by your coding agent
+
+Usage: qa-assist <command> [options]   (each command takes --help)
+
+  init            create qa-assist/ in this repo
+  new <id>        new flow spec from the template
+  flows           list flows and whether their k6 script is ok / missing / stale
+  stamp <id>      mark a script as written from the current flow spec
+  doctor          check k6, browser, config, .env.qa, app, flows
+  run             start the app, run the scripts, collect screenshots + evidence
+  report [run]    validate judgments.json and rebuild report.html
+  update          refresh the files qa-assist owns (lib/qa.js, AGENTS.md)
+  install-skill   install the agent skill (Claude Code, Codex, Hermes)
+`;
+
+const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, doctor: cmdDoctor, run: cmdRun, report: cmdReport, update: cmdUpdate, "install-skill": cmdInstallSkill };
+
+const [cmd, ...rest] = process.argv.slice(2);
+if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
+  console.log(HELP);
+  process.exit(0);
+}
+if (cmd === "-v" || cmd === "--version") {
+  console.log(PKG.version);
+  process.exit(0);
+}
+const fn = commands[cmd];
+if (!fn) {
+  console.error(`unknown command: ${cmd}\n\n${HELP}`);
+  process.exit(2);
+}
+try {
+  process.exitCode = (await fn(rest)) ?? 0;
+} catch (e) {
+  if (e instanceof UsageError) {
+    console.error(c.red(`qa-assist: ${e.message}`));
+    process.exitCode = 2;
+  } else {
+    console.error(e);
+    process.exitCode = 1;
+  }
+}
