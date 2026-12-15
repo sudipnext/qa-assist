@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildReport } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
+import { frozenWarnings, timingLine } from "./report.mjs";
 
 export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreRequests = [] }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
@@ -189,6 +190,9 @@ function summaryMd(r) {
   L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
   L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${gate.stopped ? `, ${gate.stopped} stopped` : ""}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
+  if (run.timing) L.push(`- Time (wall clock): ${timingLine(run.timing)}`);
+  for (const w of frozenWarnings(run)) L.push(`- **Warning:** ${w}`);
+  if (run.frozen) L.push("- Frozen: every flow ran its saved, built script; none changed during the run");
   L.push("");
   L.push("| Flow | Status | Steps | Time | Error |");
   L.push("|---|---|---|---|---|");
@@ -244,12 +248,17 @@ function reviewMd(r) {
   L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
   L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
   L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
-  L.push("element) is a script bug: fix the script, stamp, rerun. `qa-assist report` refuses a pass with any \"no\".");
+  L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
+  L.push("`qa-assist report` refuses a pass with any \"no\".");
+  L.push("");
+  L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
+  L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
+  L.push("followed by a new run.");
   L.push("");
   L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
-    if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: \`qa-assist/${f.script}\`${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
+    if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
     if (f.trace?.length && f.status !== "skipped") L.push("", ...traceTable(f));
     for (const s of f.steps) {

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -159,6 +159,96 @@ test("stop: the running flow is stopped (not failed), its dependents skipped, it
 
     assert.equal((await run(t.repo, "stop", "latest")).code, 1); // nothing running any more
     assert.equal((await run(t.repo, "watch", "latest")).code, 0);
+  } finally {
+    t.close();
+  }
+});
+
+test("frozen scripts: a QA run refuses unbuilt flows; --allow-unbuilt skips them; one --only flow still runs; timings", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+  const t = await setup({ a: { steps: [{ name: "one" }] }, b: { steps: [{ name: "two" }] } });
+  try {
+    appendFileSync(path.join(t.qaDir, "flows", "b.md"), "\nchanged after the stamp\n"); // b: stale
+    writeFileSync(path.join(t.qaDir, "flows", "c.md"), "---\nid: c\n---\n## Steps\n1. x\n"); // c: missing-script
+
+    const refused = await run(t.repo, "run", "--skip-start");
+    assert.equal(refused.code, 2, refused.out);
+    assert.match(refused.out, /scripts not built for 2 selected flow\(s\):\n {2}b \(stale\)\n {2}c \(missing-script\)/);
+    assert.match(refused.out, /--allow-unbuilt/);
+    assert.equal(t.latest(), null, "a refused run leaves no run dir");
+    assert.equal((await run(t.repo, "run", "--skip-start", "--only", "a,b")).code, 2, "several --only ids is a QA run too");
+
+    // Build iteration: one flow, whatever its state.
+    const one = await run(t.repo, "run", "--skip-start", "--only", "b");
+    assert.equal(one.code, 0, one.out);
+    let r = JSON.parse(read(path.join(t.latest(), "results.json")));
+    assert.equal(r.flows[0].status, "passed");
+    assert.equal(r.run.frozen, false);
+    assert.deepEqual(r.run.unbuilt, [{ id: "b", state: "stale" }]);
+
+    const allowed = await run(t.repo, "run", "--skip-start", "--allow-unbuilt");
+    assert.equal(allowed.code, 0, allowed.out);
+    r = JSON.parse(read(path.join(t.latest(), "results.json")));
+    const byId = Object.fromEntries(r.flows.map((f) => [f.id, f]));
+    assert.equal(byId.a.status, "passed");
+    for (const id of ["b", "c"]) {
+      assert.equal(byId[id].status, "skipped", id);
+      assert.equal(byId[id].error, "script not built", id);
+    }
+    assert.equal(byId.c.script, null);
+    assert.deepEqual(r.notRun, []);
+    assert.equal(r.run.flags.allowUnbuilt, true);
+    assert.equal(r.run.frozen, false);
+    const rep = await run(t.repo, "report");
+    assert.match(rep.out, /warning: not a frozen run: scripts not built for b \(stale\), c \(missing-script\)/);
+
+    // Built again: a frozen run, with the script hashes and wall-clock times.
+    rmSync(path.join(t.qaDir, "flows", "c.md"));
+    assert.equal((await run(t.repo, "stamp", "b")).code, 0);
+    const full = await run(t.repo, "run", "--skip-start");
+    assert.equal(full.code, 0, full.out);
+    assert.match(full.out, /time: {4}\d+\.\ds total · app start \d+\.\ds · a \d+\.\ds · b \d+\.\ds/);
+    r = JSON.parse(read(path.join(t.latest(), "results.json")));
+    assert.equal(r.run.frozen, true);
+    assert.deepEqual(r.run.changedDuringRun, []);
+    assert.match(r.run.scripts.a.script.hash, /^[0-9a-f]{12}$/);
+    assert.equal(r.run.scripts.a.script.file, path.join("scripts", "a.k6.js"));
+    assert.equal(r.run.scripts.b.spec.file, path.join("flows", "b.md"));
+    assert.ok(r.run.timing.totalMs >= r.run.timing.flows.reduce((n, f) => n + f.ms, 0));
+    assert.deepEqual(r.run.timing.flows.map((f) => f.id), ["a", "b"]);
+    for (const f of r.run.timing.flows) assert.ok(f.ms > 0, f.id);
+    const summary = read(path.join(t.latest(), "summary.md"));
+    assert.match(summary, /- Time \(wall clock\): \d+\.\ds total · app start/);
+    assert.match(summary, /- Frozen: every flow ran its saved, built script/);
+    const html = read(path.join(t.latest(), "report.html"));
+    assert.match(html, /Time \(wall clock\): \d+\.\ds total/);
+    assert.ok(html.includes("frozen scripts"));
+    assert.doesNotMatch((await run(t.repo, "report")).out, /frozen|changed during/);
+  } finally {
+    t.close();
+  }
+});
+
+test("frozen scripts: a script edited during the run marks it not frozen", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+  const hold = path.join(os.tmpdir(), `qa-assist-hold-${process.pid}-${Date.now()}`);
+  const t = await setup({ edit: { steps: [{ name: "one" }], hold }, other: { steps: [{ name: "two" }] } });
+  try {
+    const r = cli(t.repo, ["run", "--skip-start"]);
+    await waitFor(() => {
+      const d = t.latest();
+      return d && events(d).some((e) => e.type === "step-end" && e.flow === "edit");
+    }, "edit's first step");
+    appendFileSync(path.join(t.qaDir, "scripts", "edit.k6.js"), "// fixed mid-run\n");
+    writeFileSync(hold, "");
+    assert.equal(await r.done, 0, r.out);
+    assert.match(r.out, /warning: scripts changed during the run: scripts\/edit\.k6\.js/);
+    const results = JSON.parse(read(path.join(t.latest(), "results.json")));
+    assert.equal(results.run.frozen, false);
+    assert.deepEqual(results.run.changedDuringRun, [path.join("scripts", "edit.k6.js")]);
+    assert.deepEqual(results.run.unbuilt, []);
+    assert.match(read(path.join(t.latest(), "summary.md")), /\*\*Warning:\*\* scripts changed during the run: scripts\/edit\.k6\.js/);
+    assert.ok(read(path.join(t.latest(), "report.html")).includes("Scripts changed during the run"));
+    const rep = await run(t.repo, "report");
+    assert.match(rep.out, /warning: scripts changed during the run: scripts\/edit\.k6\.js/);
   } finally {
     t.close();
   }

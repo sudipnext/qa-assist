@@ -88,7 +88,7 @@ export function validateJudgments(j, results, runDir) {
   const passing = j.verdict === "pass" || j.verdict === "pass-with-issues";
   const mismatched = steps.filter((s) => s?.matches_spec === "no");
   if (passing && mismatched.length)
-    errors.push(`verdict "${j.verdict}" not allowed: ${mismatched.map((s) => `${s.flow} #${s.step}`).join(", ")} ${mismatched.length > 1 ? "don't" : "doesn't"} match the flow spec (matches_spec: "no"). That's a script bug: fix the script, \`qa-assist stamp\`, rerun the flow (AGENTS.md section C, step 5)`);
+    errors.push(`verdict "${j.verdict}" not allowed: ${mismatched.map((s) => `${s.flow} #${s.step}`).join(", ")} ${mismatched.length > 1 ? "don't" : "doesn't"} match the flow spec (matches_spec: "no"). That's a script bug: triage it \`test-bug\` and list the flow as "needs rebuild" (rebuild it in a separate pass, AGENTS.md section C, then run again)`);
   for (const f of results.flows) {
     if (f.status !== "passed") continue;
     const unchecked = f.steps.filter((s) => !MATCHES_SPEC.includes(steps.find((x) => x?.flow === f.id && x?.step === s.index)?.matches_spec));
@@ -124,11 +124,21 @@ export function buildReport(runDir, { quiet = false } = {}) {
     }
     if (judgments) ({ errors, warnings } = validateJudgments(judgments, results, runDir));
   } else if (!quiet) warnings.push("no judgments.json yet: the report shows scripted results only");
+  warnings.push(...frozenWarnings(results.run));
 
   const prevJ = results.run.previousRun ? readJson(path.join(runDir, "..", results.run.previousRun, "judgments.json")) : null;
   const prevKeys = new Set((prevJ?.findings ?? []).map(findingKey));
   writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors }));
   return { errors, warnings };
+}
+
+/** Why a run isn't frozen (scripts changed mid-run, or flows ran or were skipped unbuilt). Old runs: none. */
+export function frozenWarnings(run) {
+  if (run?.frozen !== false) return [];
+  const out = [];
+  if (run.changedDuringRun?.length) out.push(`scripts changed during the run: ${run.changedDuringRun.join(", ")}; these results may not come from the saved scripts (run again)`);
+  if (run.unbuilt?.length) out.push(`not a frozen run: scripts not built for ${run.unbuilt.map((u) => `${u.id} (${u.state})`).join(", ")}`);
+  return out;
 }
 
 const findingKey = (f) => `${f.flow ?? ""}|${String(f.title ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`;
@@ -137,6 +147,11 @@ const findingKey = (f) => `${f.flow ?? ""}|${String(f.title ?? "").toLowerCase()
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 const sec = (ms) => (ms == null ? "–" : ms >= 60_000 ? `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s` : `${(ms / 1000).toFixed(1)}s`);
+/** One line: total wall-clock time, app start, restarts and each flow that ran. */
+export function timingLine(t) {
+  const flows = t.flows.filter((f) => f.status !== "skipped").map((f) => `${f.id} ${sec(f.ms)}`);
+  return `${sec(t.totalMs)} total${t.appStartMs != null ? ` · app start ${sec(t.appStartMs)}` : ""}${t.restartsMs ? ` · restarts ${sec(t.restartsMs)}` : ""}${flows.length ? ` · ${flows.join(" · ")}` : ""}`;
+}
 const VERDICT_LABEL = { pass: "Pass", "pass-with-issues": "Pass with issues", fail: "Fail", inconclusive: "Inconclusive" };
 const VERDICT_TONE = { pass: "ok", "pass-with-issues": "warn", fail: "bad", inconclusive: "neutral" };
 const SOURCE_LABEL = { check: "scripted check failed", agent: "agent-judged", network: "from captured requests", console: "from console errors" };
@@ -224,14 +239,17 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
         .join("")}</div>`
     : "";
   const notRun = r.notRun.length ? `<div class="card"><b>Not run</b>${r.notRun.map((n) => `<div class="row small">${esc(n.id)} <span class="lbl">${esc(n.reason)}</span></div>`).join("")}</div>` : "";
+  const frozenBox = frozenWarnings(run).map((w) => `<div class="card warnbox"><b>${esc(cap(w.split(":")[0]))}</b><div class="small">${esc(w.slice(w.indexOf(":") + 1).trim())}</div></div>`).join("");
+  const t = run.timing;
+  const timeRow = t ? `<div class="lbl small">Time (wall clock): ${esc(timingLine(t))}${run.frozen ? ` · <span class="t-ok">frozen scripts</span>` : ""}</div>` : "";
   const errBox = errors.length ? `<div class="card warnbox"><b>judgments.json has problems, so it's not shown</b><pre class="mono">${esc(errors.join("\n"))}</pre></div>` : "";
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>QA report: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
 <div class="card"><div class="head"><div><div class="h1">QA report: ${esc(run.repo)}</div>
 <div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)} · ${esc(run.mode)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
-<div class="metrics">${metrics}</div></div>
-${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
+<div class="metrics">${metrics}</div>${timeRow}</div>
+${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
 <div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
 ${flowCards}${net}${notRun}
 <div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.k6 ?? "")}</div>
