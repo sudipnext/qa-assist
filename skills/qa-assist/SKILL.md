@@ -42,6 +42,22 @@ needed). Reviewing an existing flow set: propose such merges in the one flow-set
 
 Run the CLI with the command in `qa-assist/qa.config.json` → `cli` (default `npx -y github:sudipnext/qa-assist`).
 
+## Watch a script while it runs
+
+While a script is new or being fixed, don't wait for the run to end:
+
+1. Run the flow in the background: `qa-assist run --only <id> --fail-fast`.
+2. Follow it: `qa-assist watch latest --follow` prints each step as it ends, with its screenshot path
+   (`<run>/live.md` has the current flow, step, last failure and newest screenshot).
+3. Open each new step screenshot with your image tool as it appears and compare it with what the step
+   expects.
+4. When a step is wrong because of the script (wrong element, wrong page, a required choice not made,
+   waiting on the wrong thing): `qa-assist stop latest`, fix the script, `qa-assist stamp <id>`, rerun
+   that flow.
+5. Once the script behaves, do one full run without `--fail-fast` for the record.
+
+Paid flows: watch them closely, so a broken script doesn't spend credits on later steps.
+
 ## Ask only for
 
 - What only the user can do or give: secret values (they copy them into `qa-assist/.env.qa` themselves,

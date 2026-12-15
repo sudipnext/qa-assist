@@ -335,3 +335,14 @@ test("live: tail returns whole lines only; QA_EVENT parsing; step lines", () => 
   assert.equal(stepLine({ index: 3, name: "open settings", status: "passed", ms: 2100 }, { color: false }), "  ✓ 03 open settings 2.1s");
   assert.equal(stepLine({ index: 5, name: "save", status: "failed", ms: 1000, error: "no button\nstack" }, { color: false }), "  ✗ 05 save 1.0s  no button");
 });
+
+test("docs: watch a script while it runs (fail-fast, watch, stop)", () => {
+  const root = path.join(here, "..");
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const s of ["--fail-fast", "qa-assist watch latest", "--follow", "qa-assist stop latest"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
+  }
+  const help = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" }).stdout;
+  assert.match(help, /watch \[run\]/);
+  assert.match(help, /stop \[run\]/);
+});
