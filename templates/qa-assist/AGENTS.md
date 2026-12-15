@@ -37,6 +37,14 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
 6. **Don't check in.** No "shall I continue?", no questions between flows, no re-asking what the user
    already answered (in this chat, `qa.config.json` or `NOTES.md`). Batch what's left into one message at
    the start (section 0); the only other checkpoint is one yes for the drafted flow set (section B).
+7. **Two commands: "build scripts" and "run QA".** Scripts are built only when the user asks.
+   - **"build scripts"** / "build <flow>" → section C: write, watch, fix, `qa-assist stamp`. Build new
+     flows (`missing-script`), `stale` and `drift` ones, `unstamped` ones, and any script the user says
+     broke.
+   - **"run QA"** / "start QA" once set up → section D: run the built scripts and report. A QA run never
+     builds or fixes anything and asks nothing mid-run. Flows that aren't built are skipped and listed
+     with one line: `Not built: <ids>. Say "build scripts" to build them.`
+   - First-time setup (section 0) is the one exception: it builds the approved set once, then runs QA.
 
 ## 0. "Start QA": one message, then work
 
@@ -67,7 +75,9 @@ For example:
 
 Leave out every point that doesn't apply. Only the hard rule 5 cases, the browser and the flow set belong
 in this message. After the answer: write `browser.headed` (and anything else they said) into
-`qa.config.json`, then go straight through scripts (C), the run and the report (D) without stopping.
+`qa.config.json`, then go straight through building the scripts (C), then the run and the report (D),
+without stopping. This first build is part of setup; after it, scripts are built only when the user says
+"build scripts" (hard rule 7).
 
 QA already set up but `qa.config.json` has no `browser.headed` (set up before qa-assist 0.3.0)? Ask the
 browser question once, together with anything else left to ask, and save the answer.
@@ -131,7 +141,11 @@ If the user already has flows, or describes one in chat, use theirs. Otherwise:
 A single new flow later ("add a QA flow for…"): the request is the approval. Draft it from their words,
 write and run its script, and show the flow in your summary so they can correct it.
 
-## C. Writing or refreshing scripts
+## C. Build scripts ("build scripts", "build <flow>")
+
+All the work on scripts happens here, and only when the user asks: "build scripts" (every approved flow
+that isn't `ok`), "build <flow>" (that one, or a script they say broke, even when it shows `ok`), a new
+flow they ask for, or first-time setup (section 0). A QA run (section D) never builds.
 
 `qa-assist flows` lists every flow in run order (`after`, ties by id) with its script state:
 `ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped` · `drift`
@@ -197,7 +211,7 @@ the set):
      passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid
      flows, change only what the evidence points at, so each rerun counts. Write the cause in
      `NOTES.md` so later flows don't repeat it.
-   - **Passed, but not the spec's journey** (intent review, section D step 7: the wrong item, a skipped
+   - **Passed, but not the spec's journey** (intent review, section D: the wrong item, a skipped
      choice, a check that passed on the wrong element): a script bug. Fix it and rerun like any other.
    - **Spec mismatch** (the flow asks for something the app doesn't allow by design): don't edit the
      flow; script the closest faithful check and say so in the PR / report.
@@ -261,36 +275,45 @@ download events (use `artifact`); `page.waitForURL`, `getByRole/Label/Text/TestI
 `locator.count/nth/first/filter/waitFor` all work. Password and key-like inputs (and `[data-qa-mask]`,
 plus `qa.config.json` `maskSelectors`) are blacked out before every screenshot.
 
-## D. Running QA ("start QA" once set up, "QA this branch")
+## D. Running QA ("run QA", "start QA" once set up, "QA this branch")
 
-Run the whole thing to the end on your own. Don't ask between flows or between steps.
+Run the built scripts and report, to the end on your own. Don't ask anything: not before the run, not
+between flows or steps. **The scripts are frozen for the run:** never write, edit, stamp or rebuild a
+script here, never use `--fail-fast`, and never rerun a flow to get a pass. Judging adds findings; it
+never changes a result.
 
 1. `qa-assist doctor`. Fix setup problems yourself (section A). If something only the user can do is
    missing (a key, a manual sign-in), don't stop: the flows that need it are skipped; say so in the reply.
-2. `qa-assist flows`; write or refresh every script that isn't `ok` (section C), for approved flows only:
-   a flow the user wrote, edited or asked for, or one in the set they approved. If you want to add a new
-   flow they haven't seen, draft it and list it in the report for approval; don't hold the run for it.
-   If the user named flows or tags ("QA checkout only"), limit the run with `--only <ids>` / `--tag <tag>`.
+2. Don't build anything. `qa-assist run` goes ahead with the built (`ok`) flows and skips the rest:
+   `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as `spec changed, rebuild`.
+   They are listed at the end of the run and the report (`Not built: <ids>. Say "build scripts" to build
+   them.`); they don't fail the run (in CI, `--strict` makes them fail the gate). If you want to add a
+   new flow they haven't seen, draft it and list it in the report for approval; don't hold the run for
+   it. If the user named flows or tags ("QA checkout only"), limit the run with `--only <ids>` /
+   `--tag <tag>` (`--only` with one id runs it even when unbuilt: that's for building, section C).
 3. **Browser:** `qa-assist run` uses `browser.headed` from `qa.config.json`. Add `--headed` only when the
    user asked to watch this run, `--headless` when they asked not to. If `doctor` warns that headed has
    no display, run with `--headless` and say so in the reply.
 4. `qa-assist run` (it prints `run dir: …` first, then one line per finished step). It runs every
    selected flow even when one fails. Long suites: run it in the background; `qa-assist watch latest`
    shows where it is (exit 0 finished, 1 still running), and `qa-assist watch latest --follow` prints
-   each step until the run ends. Exit codes: `0` all scripted checks passed · `1` a check failed or a
-   flow was stopped · `2` usage/config · `3` the app didn't come up (read `app-start.log` in the run
-   dir; fix the config if that's the cause and rerun, else report and stop).
-5. **Finish every flow.** For each flow that failed or errored, diagnose it (section C, step 5): fix
-   script bugs, `qa-assist stamp <id>`, rerun only that flow (`--only <id> --fail-fast`, watched and
-   stopped early as in section C, step 4), up to 5 rounds. Rerun a
-   flow that looks flaky once. Keep going until every selected flow's last run is one of:
-   - **passed**;
+   each step until the run ends. Exit codes: `0` all scripted checks passed (skipped unbuilt flows don't
+   count) · `1` a check failed, a flow was stopped, or (`--strict`) a flow isn't built · `2`
+   usage/config · `3` the app didn't come up (read `app-start.log` in the run dir; fix the config if
+   that's the cause and rerun, else report and stop).
+5. **One run is the result.** Diagnose every failed or errored flow from its evidence (the FAILED
+   screenshot, the k6 error, the step's notes, `app.log`, the app source), as in section C step 5, but
+   don't fix anything: each failure is one of
    - **failed because of the app**: a finding, with the screenshot and error as evidence;
-   - **skipped for a stated reason**: a missing key, a manual sign-in or 2FA, a paid flow not approved.
+   - **the script's fault** (the app changed, a selector out of date, a wrong assumption): `test-bug`,
+     listed as **needs rebuild** in the report, for the next "build scripts";
+   - **environment** or **flaky**: say why; don't rerun to turn it green;
+   - **skipped for a stated reason**: a missing key, a manual sign-in or 2FA, a paid flow not approved,
+     or not built.
 
-   A flow you stopped is never a final result: rerun it. Then, if you changed any script, run the whole
-   selection once more without `--fail-fast` so one run dir holds every flow's final result, and judge
-   that run.
+   `results.json` → `run.frozen` is `true` when every flow that ran used its built script and none
+   changed during the run; `qa-assist report` warns "scripts changed during the run" otherwise. Run QA
+   again only after the user asks (e.g. after "build scripts").
 6. **Leave things as you found them.** A flow that changes a setting or creates data ends with a step
    that puts it back where the flow allows (switch the language back, delete the record it made). The CLI
    stops an app it started and leaves an app that was already running alone.
@@ -305,19 +328,21 @@ Run the whole thing to the end on your own. Don't ask between flows or between s
    - **intent review** (every passed flow): walk its step screenshots in order beside the spec steps
      (the table at the top of the flow in `review.md`) and confirm the journey is the one the spec
      describes: the right page, the right data, the choice the spec names, the result it asks for.
-     Record `matches_spec` and `spec_reason` for every step. A "no" is a script bug: fix it, stamp,
-     rerun (section C, step 5), and judge the new run.
+     Record `matches_spec` and `spec_reason` for every step. A "no" is a script bug: triage it
+     `test-bug` and list the flow as **needs rebuild**; don't fix it during the run.
    If you can't view images, judge from `text` and mark the step `not-viewed`. Say so in the summary.
 8. **Triage** every failed step or flow as one category: `product-bug` (the app is wrong; cite the error and
-   the relevant `app.log` lines), `test-bug` (the script's assumption is wrong and you couldn't fix it in
-   5 rounds; say why), `environment` (port, docker, network, missing key), or `flaky` (passed on rerun;
-   say so).
+   the relevant `app.log` lines), `test-bug` (the script's assumption is wrong, or it passed without
+   doing the spec's journey; say why and list the flow as **needs rebuild**), `environment` (port,
+   docker, network, missing key), or `flaky` (the evidence points to timing, not the app; say why).
 9. Write `<run>/judgments.json` (format below) and run `qa-assist report <run dir>` until it prints no
    errors. Then fix its warnings: every failed step needs a finding, and every step needs a verdict.
 10. Write `<run>/report.md` (template below): the same content in Markdown, short enough for a PR comment.
 11. Reply to the user with: the verdict, the gate (`x/y` checks passed), the top 3 findings, flows skipped
-    and why, choices you made on your own that they should know about (one line), and the absolute path
-    of `<run>/report.html`. Nothing else, and no closing question.
+    and why, the flows that need a rebuild, choices you made on your own that they should know about (one
+    line), and the absolute path of `<run>/report.html`. When flows were skipped as unbuilt, end with the
+    line `qa-assist run` printed: `Not built: <ids>. Say "build scripts" to build them.` Nothing else, and
+    no closing question.
 
 Re-judge an existing run (e.g. after the user disputes a finding) by editing its `judgments.json` and
 running `qa-assist report <run dir>`; no need to rerun the flows.
@@ -378,8 +403,13 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
 ## Findings
 1. **[Blocker] <title>** (<flow> › step <n>, <category>, <how found>): one or two sentences. `<evidence path>`
 
+## Needs rebuild
+- <flow>: <why the script, not the app, is wrong>
+
 ## Not tested / caveats
-- <flows skipped and why, steps not viewed, flaky reruns>
+- <flows skipped and why, steps not viewed, flaky>
 
 Full report: <run dir>/report.html
+
+Not built: <ids>. Say "build scripts" to build them.   ← only when the run skipped unbuilt flows
 ```
