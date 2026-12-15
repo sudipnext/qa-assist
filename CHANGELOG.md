@@ -29,6 +29,22 @@ approved set once.
   journey (intent review "no"), is triaged `test-bug` and listed as "needs rebuild", for the next
   "build scripts".
 
+**Building is cheap**, because paid flows cost real money:
+- `qa-assist run --env KEY=VALUE` (repeatable) passes extra env vars to the k6 scripts (`__ENV`) and
+  records them in `results.json` → `run.env`. Keys that look like secrets (`KEY`, `TOKEN`, `SECRET`,
+  `PASSWORD` in the name) and the runner's own (`QA_*`, `K6_*`) are refused: secrets stay in `.env.qa`.
+- `--env QA_REUSE_<THING>=<id>` is a build-only reuse switch: only with `--only <one id>` (a QA run
+  refuses it). The run gets `run.reuse: true`, is never `frozen`, and `run`, `summary.md`, `report.html`
+  and `qa-assist report` label it "build run (reused state)".
+- Runtime (`lib/qa.js` 0.3.0): `step(name, fn, { skip: reason })` records the step as skipped without
+  running it and the flow goes on (the steps that create the reused item). `skip()` still skips the
+  whole flow.
+- Playbook section C, skill, guide, README and the flow template: read the repo before the first run
+  (step → element map in the script header), reuse costly state while fixing later steps, at most 3
+  runs per paid/expensive flow that recreate it (the final recorded run included), and the final
+  recorded run goes from the start without a reuse switch. `--fail-fast` also ends a flow at a failed
+  soft step, so leave it off once a soft step fails on a known app bug.
+
 ## 0.4.0
 
 Flows are whole journeys, you can watch a run as it happens, and scripts have to follow the flow spec.

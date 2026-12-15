@@ -57,6 +57,17 @@ Building scripts and running QA are separate, and scripts are built only when th
 - **First-time setup** ("start QA" on a fresh repo) still builds the approved set once (C), since there
   is nothing to run yet, then runs QA (D).
 
+**Build cheaply** (paid flows cost real money): read the repo before the first run and map every spec
+step to its real route, component and element (aria-label, role, i18n text, dialogs and tours that pop
+up), with a step → element map in the script header; runs confirm a script, they aren't how selectors
+are found. Once a run has made the costly item (a generated deck, an upload), fix later steps against
+it: an optional build switch `QA_REUSE_<THING>=<id>` makes the creating steps `{ skip: … }` and a
+`setup:` step opens the item; run it as `qa-assist run --only <id> --env QA_REUSE_<THING>=<id>` (a
+"build run (reused state)", never frozen). At most 3 runs per paid/expensive flow that recreate the
+costly state, the final recorded run included; past that, report what's left. The final recorded run is
+the full flow from the start, once, without a reuse switch. "run QA" never uses one (`qa-assist run`
+refuses `QA_REUSE_*` without `--only <one id>`).
+
 Draft flows as **whole user journeys**, start to finish: when one flow needs state another creates (a
 record, an upload, saved settings) or they are steps of one user task, make them one flow, never
 separate flows where a later one looks for "the newest X". Split only when a journey can't fit one time

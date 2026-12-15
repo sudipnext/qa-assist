@@ -163,7 +163,11 @@ the set):
 1. Read the spec `flows/<id>.md` (including any `## Notes for the agent` section) and `NOTES.md`.
 2. Find selectors in the **app's source code** first: `data-testid`, ARIA roles + accessible names,
    `<label>` text, visible button text, i18n message files. Only open the app in a browser if the source
-   can't tell you; that's slower.
+   can't tell you; that's slower. **Read the repo before the first run:** for every spec step, find the
+   real route, component and element (aria-label, role, visible text from the i18n files, and the
+   dialogs, overlays and tours that pop up) and write the locators from that, not from memory. Put a
+   short step → element map in the script's header comment. Runs confirm a script; they aren't how you
+   find selectors.
 3. **Intent before code.** First restate each numbered spec step as: the user action · where it happens
    (page and element) · the observable result that proves it worked (from "What good looks like" /
    "Watch for"). Then write `scripts/<id>.k6.js` from that, with the runtime API below:
@@ -188,7 +192,8 @@ the set):
    duplicated or out of order, or when the script has steps the spec doesn't: fix the script. Then run
    it **and watch it** (`--headed` / `--headless` override `browser.headed` for one run):
    - start `qa-assist run --only <id> --fail-fast` in the background, then `qa-assist watch latest
-     --follow`: it prints each step as it ends, with its screenshot path (`<run>/live.md` has the current
+     --follow` (`--fail-fast` also ends the flow at a failed `soft` step: leave it off once a soft step
+     fails on a known app bug, or the later steps never run): it prints each step as it ends, with its screenshot path (`<run>/live.md` has the current
      flow, step, last failure and newest screenshot);
    - open each new step screenshot with your image tool as it appears and compare the screen with what
      the step expects;
@@ -220,6 +225,23 @@ the set):
      explicit (wait for the element / response, not a sleep).
    - Never hand off a flow whose last run failed because of the script.
 6. Add durable learnings to `NOTES.md` (stable selectors, slow pages, a modal to dismiss), not run results.
+
+**Costly flows** (`paid` / `expensive` tags, long jobs, big uploads): build them cheaply. Every run that
+recreates the costly state spends the user's money or time, so:
+- **Reuse costly state while fixing later steps.** Once a run has made the costly item (a generated
+  deck, an upload, a finished job), give the script an optional build switch, by convention
+  `QA_REUSE_<THING>=<id>`: the steps that create the item get `{ skip: … }` (recorded as skipped; the
+  flow goes on) and a `setup:` step opens the existing item. Run it with
+  `qa-assist run --only <id> --env QA_REUSE_<THING>=<id>`; that run is a "build run (reused state)",
+  never frozen and never a QA result. A flow with several costly items: get one right first.
+  ```js
+  const REUSE = env.get("QA_REUSE_DECK", ""); // build only: an id from an earlier run
+  await step("4. Generate the deck", async () => { /* … */ }, { skip: REUSE && `reusing deck ${REUSE}`, expect: "…" });
+  if (REUSE) await step("setup: open the reused deck", async () => { await page.goto(env.url(`/deck/${REUSE}`)); });
+  ```
+- **Cap:** at most 3 runs per paid/expensive flow that recreate the costly state, the final recorded
+  run included. Past that, commit and report what's left instead of spending more.
+- **Final recorded run:** the full flow from the start, once, with no reuse switch.
 
 ### Script template
 
@@ -258,7 +280,7 @@ Runtime API (`lib/qa.js`, k6 browser underneath; the page API is close to Playwr
 |---|---|
 | `flowOptions({ timeout })` | `export const options`; handles functional vs `--load` mode |
 | `flow(title, async ({ page, context, env, api }) => …)` | `export default`; one fresh browser context |
-| `step(name, fn, { expect, screenshot, soft })` | runs `fn`, then a masked screenshot written the moment the step ends (`screens/<flow>/NN-<step>.jpg`, `NN-<step>-FAILED.jpg` when it failed; the viewport, as a JPEG) + URL, title, visible text, console errors, failed requests. A throw fails the step and stops the flow (`soft: true` continues, except with `run --fail-fast`). `screenshot: "full"` (the whole page) or `false` |
+| `step(name, fn, { expect, screenshot, soft, skip })` | runs `fn`, then a masked screenshot written the moment the step ends (`screens/<flow>/NN-<step>.jpg`, `NN-<step>-FAILED.jpg` when it failed; the viewport, as a JPEG) + URL, title, visible text, console errors, failed requests. A throw fails the step and stops the flow (`soft: true` continues, except with `run --fail-fast`). `screenshot: "full"` (the whole page) or `false`. `skip: "<reason>"` records the step as skipped without running `fn` and the flow goes on (a reuse switch); `skip()` inside a step skips the whole flow |
 | `expect(locator).toBeVisible / toBeHidden / toHaveText / toContainText / toHaveValue / toHaveCount(n, { atLeast }) / toBeEnabled / toBeDisabled / not.*` | polling assertions (default 10 s, `{ timeout }`) |
 | `expect(page).toHaveURL(re) / toHaveTitle(re) / not.toHaveURL(re)` | |
 | `expect(value).toBe / toEqual / toBeTruthy / toContain / toMatch / toBeGreaterThan…` | plain values |
@@ -279,7 +301,8 @@ plus `qa.config.json` `maskSelectors`) are blacked out before every screenshot.
 
 Run the built scripts and report, to the end on your own. Don't ask anything: not before the run, not
 between flows or steps. **The scripts are frozen for the run:** never write, edit, stamp or rebuild a
-script here, never use `--fail-fast`, and never rerun a flow to get a pass. Judging adds findings; it
+script here, never use `--fail-fast` or a reuse switch (`--env QA_REUSE_*`: `qa-assist run` refuses
+it without `--only <one id>`), and never rerun a flow to get a pass. Judging adds findings; it
 never changes a result.
 
 1. `qa-assist doctor`. Fix setup problems yourself (section A). If something only the user can do is

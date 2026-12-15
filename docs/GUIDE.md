@@ -243,6 +243,14 @@ its results can't be "fixed" mid-run.
    *Watching a run* below). When the script is wrong (a selector, timing, a missed choice) it looks at
    the screenshot and the app's source, fixes the script, stamps it and reruns that flow, up to 5 times.
    A failure that is the app's stays a failure: that's a finding for the QA run, not something to fix.
+3. **Paid or slow flows are built cheaply.** The agent reads your repo before the first run and maps
+   every step of the flow to the real page and element (with a step → element map in the script's
+   header), so runs confirm a script instead of discovering selectors. Once a run has made the costly
+   thing (a generated deck, an upload), it fixes the later steps against it with a build switch,
+   `qa-assist run --only <id> --env QA_REUSE_DECK=<id>`: the steps that create it are skipped and the
+   script opens the existing one. Such a run is labelled "build run (reused state)" and never counts as
+   a QA result. At most 3 runs per paid flow recreate the costly state, the final recorded run included;
+   that final run is the whole flow from the start, without the switch.
 
 **Running QA** (the scripts are frozen):
 
@@ -254,7 +262,7 @@ its results can't be "fixed" mid-run.
    chose headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
    screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
    step as it ends, and ends with the wall-clock time per flow and in total. No `--fail-fast`, no script
-   edits and no reruns to get a pass: if a script or flow file changes during the run, the run is marked
+   edits, no reuse switch and no reruns to get a pass: if a script or flow file changes during the run, the run is marked
    not frozen and the report warns "scripts changed during the run". Flows that change a setting put it
    back at the end.
 3. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
