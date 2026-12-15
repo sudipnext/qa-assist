@@ -7,6 +7,7 @@ import { listFlows, parseFrontMatter, stampScript } from "../src/flows.mjs";
 import { scrubDir } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
 import { durationMs } from "../src/run.mjs";
+import { extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
 import { parseEnvFile, secretValues } from "../src/util.mjs";
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), "qa-assist-test-"));
@@ -78,4 +79,46 @@ test("durations", () => {
   assert.equal(durationMs("90s"), 90_000);
   assert.equal(durationMs("2m"), 120_000);
   assert.equal(durationMs("garbage"), 600_000);
+});
+
+test("discover: ss output", () => {
+  const out = [
+    "LISTEN 0      4096   127.0.0.53%lo:53        0.0.0.0:*",
+    "LISTEN 0      511          0.0.0.0:3000      0.0.0.0:*    users:((\"node\",pid=4242,fd=21))",
+    "LISTEN 0      511             [::]:3000         [::]:*",
+    "LISTEN 0      4096               *:8080            *:*",
+    "LISTEN 0      128            [::1]:5432         [::]:*",
+    "garbage line",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseSs(out), [
+    { host: "127.0.0.53", port: 53, process: null },
+    { host: "0.0.0.0", port: 3000, process: "node" },
+    { host: "::1", port: 5432, process: null },
+    { host: "*", port: 8080, process: null },
+  ]);
+});
+
+test("discover: lsof output", () => {
+  const out = [
+    "COMMAND     PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME",
+    "node      12345 me     23u  IPv6 0x1234567890abcdef      0t0  TCP *:3000 (LISTEN)",
+    "node      12345 me     24u  IPv4 0x1234567890abcdee      0t0  TCP 127.0.0.1:3000 (LISTEN)",
+    "com.docke   678 me     45u  IPv4 0x1234567890abcdea      0t0  TCP 127.0.0.1:5432 (LISTEN)",
+    "Python      901 me      4u  IPv6 0x1234567890abcde0      0t0  TCP [::1]:8000 (LISTEN)",
+  ].join("\n");
+  assert.deepEqual(parseLsof(out), [
+    { host: "*", port: 3000, process: "node" },
+    { host: "127.0.0.1", port: 5432, process: "com.docke" },
+    { host: "::1", port: 8000, process: "Python" },
+  ]);
+  assert.ok(isLocal("*") && isLocal("::") && isLocal("127.0.0.53") && !isLocal("192.168.1.5"));
+});
+
+test("discover: page title", () => {
+  assert.equal(extractTitle("<html><head><TITLE data-x=1>\n  Acme &amp; Co &#8211; Sign in\n</TITLE>"), "Acme & Co – Sign in");
+  assert.equal(extractTitle("<title></title>"), null);
+  assert.equal(extractTitle("no title here"), null);
+  assert.equal(extractTitle(undefined), null);
+  assert.equal(extractTitle(`<title>${"x".repeat(200)}</title>`).length, 80);
 });
