@@ -42,6 +42,35 @@ needed). Reviewing an existing flow set: propose such merges in the one flow-set
 
 Run the CLI with the command in `qa-assist/qa.config.json` → `cli` (default `npx -y github:sudipnext/qa-assist`).
 
+## Scripts follow the flow spec
+
+A green run is worthless if the script didn't do what the flow describes. The script must capture the
+journey the user intended.
+
+**Intent before code.** Before writing a script, restate each numbered spec step in three parts:
+the user action, where it happens (page and element), and the observable result that proves it worked
+(taken from "What good looks like" / "Watch for"). Then write the script from that restatement:
+
+- **One `step()` per numbered spec step**, titled with the same number: spec `3. Generate the deck` →
+  `step("3. Generate the deck", …)`. Sub-checks go inside it. Helper steps the spec doesn't describe
+  (sign in first, put a setting back) start with `setup:` or `0.`. `qa-assist stamp <id>` refuses a
+  script whose steps are missing, duplicated, out of order or not in the spec, and lists why;
+  `qa-assist flows` shows `drift` when a stamped script no longer lines up.
+- **Drive the UI the way the spec says.** Don't use an API call, a `page.goto` jump or pre-seeded state
+  where the spec describes a user action, except for steps the spec calls setup.
+- **Make every choice a user would make, explicitly** (language, provider, template, model…), with exact
+  matches, and assert the chosen value. A `hasText: "English"` filter also matches "Auto (English)".
+- **Assert the observable result**, not just "no error" or "the element exists".
+- Every "What good looks like" and "Watch for" line maps to at least one assertion or a `note()` the
+  judge checks. List the lines that can't be automated in the script's header comment.
+
+**Intent review after a pass.** Walk the step screenshots in order beside the spec steps (`review.md`
+has the table) and confirm the journey is the one the user described: the right page, the right data,
+the right result. Record `matches_spec: "yes"` or `"no"` with a one-line `spec_reason` for every step in
+`judgments.json`. A "no" (wrong item, a skipped choice, a check that passed on the wrong element) is a
+script bug: fix it, stamp, rerun the flow. `qa-assist report` refuses a pass with any "no", or with a
+passed flow whose steps have no `matches_spec`.
+
 ## Watch a script while it runs
 
 While a script is new or being fixed, don't wait for the run to end:
@@ -75,7 +104,8 @@ again what was already answered (in the chat, `qa.config.json` or `NOTES.md`).
   app's names.
 - Test against production, or start, stop or change anything other than the app through `qa.config.json`
   (`app.start` / `app.stop`).
-- Weaken or delete an assertion to make a run pass, or call a run PASS when scripted checks failed.
+- Weaken or delete an assertion to make a run pass, or call a run PASS when scripted checks failed or
+  the screenshots show a journey other than the one the spec describes.
 - Write scripts for flows the user hasn't approved (they wrote it, asked for it, or approved the drafted
   set), edit `qa-assist/flows/*.md` without that approval, commit `qa-assist/reports/`, or post results
   anywhere unless asked.

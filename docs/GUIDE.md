@@ -148,7 +148,7 @@ requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the fl
 
 | Section | What to put there | What the agent does with it |
 |---|---|---|
-| **Steps** | what a user does, in order, in the user's words | one `step()` per line, each with a screenshot |
+| **Steps** | what a user does, in order, in the user's words, **numbered** | exactly one `step()` per numbered line, titled with the same number (`step("3. Check out as a guest", …)`), each with a screenshot |
 | **What good looks like** | concrete, checkable outcomes | turned into hard assertions where possible (they set the gate), and judged on the screenshots where not |
 | **Watch for** | known weak spots and things that broke before | looked for on every screenshot; reported as findings |
 
@@ -163,6 +163,9 @@ requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the fl
 - **Write what a user sees, not selectors.** Say *Click "Save"*, not `#btn-primary-2`. The agent finds the
   selector in your source code. If something is tricky, add an optional `## Notes for the agent` section
   ("the Save button only appears after scrolling the modal").
+- **Number the steps, one user action each.** Step 3 in your flow is step `3.` in the script and in the
+  report, so you can check the script did what you wrote. Name every choice a user makes ("pick
+  **English**", "choose the *Modern* template"); the script makes exactly that choice and asserts it.
 - **Make outcomes concrete.** *"Shows an order number"* beats *"checkout works"*. *"The list has the 3 items
   I added, newest first"* beats *"the list looks right"*. Vague expectations give vague verdicts.
 - **Name data by env variable**, never paste secrets: `sign in with TEST_EMAIL / TEST_PASSWORD`. Use the
@@ -219,8 +222,9 @@ your desktop's display: `qa-assist doctor` warns if `DISPLAY` isn't set; on GNOM
 
 What happens (the agent does all of it without checking in):
 
-1. `qa-assist flows` finds flows with no script, or whose flow changed since the script was written. The
-   agent writes or refreshes those scripts.
+1. `qa-assist flows` finds flows with no script, whose flow changed since the script was written
+   (`stale`), or whose script no longer follows the flow's numbered steps (`drift`). The agent writes or
+   refreshes those scripts (see *Scripts follow your flow* below).
 2. `qa-assist run` starts the app if needed and runs every script in Chrome (headless unless you chose
    headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
    screenshot, URL, visible text, console errors and failed requests for every step, and prints a line
@@ -233,9 +237,36 @@ What happens (the agent does all of it without checking in):
    that change a setting put it back at the end.
 4. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
    even if you didn't ask about it: overlapping text, broken images, `undefined`, error toasts.
+   For a flow that passed it also does an **intent review**: it walks the step screenshots in order
+   beside your numbered steps and confirms the journey is the one you described (the right page, the
+   right data, the right result). If it isn't (the wrong item, a choice skipped, a check that passed on
+   the wrong element), that's a script bug: it fixes the script and reruns the flow.
 5. It sorts each failure into: product bug · test bug · environment · flaky.
 6. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
    verdict, the top findings, what it skipped and why, and the path to the report.
+
+### Scripts follow your flow
+
+A green run proves nothing if the script didn't do what your flow describes, so qa-assist checks that
+it does:
+
+- **Step traceability.** Every numbered step under `## Steps` is exactly one `step()` in the script,
+  titled with the same number (`3. …`), in the same order. Sub-checks go inside it. Helper steps your
+  flow doesn't describe (signing in first, putting a setting back) start with `setup:` or `0.`.
+  `qa-assist stamp <id>` refuses a script whose steps are missing, duplicated, out of order or not in
+  the flow, and lists them. A stamped script edited later shows as `drift` in `qa-assist flows`.
+- **Intent before code.** Before writing a script, the agent restates each step as the user action,
+  where it happens (page and element) and the visible result that proves it worked, taken from *What
+  good looks like* and *Watch for*. The script drives the UI the way the flow says: no API shortcut,
+  direct URL jump or pre-seeded data where the flow describes a user action (unless the flow calls that
+  step setup). Every choice is made explicitly, with an exact match, and the chosen value is asserted
+  (a `hasText: "English"` filter also matches "Auto (English)"). Each step asserts the visible result,
+  not just "no error". Every *What good looks like* and *Watch for* line maps to an assertion or a
+  `note()` the agent checks; lines that can't be automated are listed in the script's header comment.
+- **Intent review.** `summary.md` and `review.md` list each numbered step beside the script step that
+  did it, its result and screenshot. After a pass the agent records, per step, `matches_spec: yes/no`
+  with a one-line reason; `qa-assist report` refuses a Pass when any step is `no`, or when a passed
+  flow's steps weren't reviewed.
 
 ### Watching a run
 
@@ -274,8 +305,9 @@ Open `qa-assist/reports/latest/report.html`.
 - **Findings** are sorted by severity. Each says *how it was found*: "scripted check failed" (fact),
   "agent-judged" (the agent saw it on a screenshot), or "from captured requests" / "from console errors".
   **New** marks findings that weren't in the last run.
-- **Per flow**: a strip of step screenshots (click to enlarge), with the agent's note under each and the
-  error, console and network details for failed steps.
+- **Per flow**: a strip of step screenshots (click to enlarge), with the numbered flow step each one
+  did, the agent's note, whether it matches your flow ("matches spec" or "not what the spec says:
+  <reason>"), and the error, console and network details for failed steps.
 - `report.md` is the same content, short enough to paste into a PR or Slack.
 
 Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optional, re-judge"*. It edits
@@ -304,5 +336,6 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 | a flow is **skipped** | its `requires` names aren't set in `.env.qa`; `qa-assist doctor` lists what's missing |
 | "no Chrome/Chromium found" | install Chrome, or set `browser.executablePath` in `qa.config.json` |
 | a script is `stale` | the flow changed; ask the agent to refresh it (or `qa-assist stamp <id>` if the script is still right) |
+| a script is `drift`, or `stamp` refuses | the script's steps don't match the flow's numbered steps; `qa-assist flows` lists why. One `step("N. …")` per numbered step, in order; helper steps start with `setup:` or `0.` |
 | a secret shows in a screenshot | add its field to `maskSelectors`, or put `data-qa-mask` on the element in your app |
 | headed run fails with "Missing X server or $DISPLAY" | set `DISPLAY` (e.g. `:0`) in your shell or `.env.qa`; on GNOME/Wayland also `XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*` (qa-assist finds it when unset). Or set `browser.headed: false` |

@@ -5,9 +5,10 @@ tags: [smoke, core]
 requires: [QA_USER, QA_PASSWORD]
 ---
 ## Steps
-1. Open /login and sign in with QA_USER / QA_PASSWORD
-2. Open Export and download the CSV
-3. Sign out
+1. Open /login and fill in QA_USER / QA_PASSWORD
+2. Sign in
+3. Open Export and download the CSV
+4. Sign out
 ## What good looks like
 - Dashboard shows "Signed in as <user>" and the user's avatar
 - The CSV has a header row

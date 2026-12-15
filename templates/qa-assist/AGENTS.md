@@ -20,7 +20,8 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
    `.env.local`…). Key names only: `qa-assist doctor` lists the `.env.qa` names. The user copies values
    themselves; never ask them to paste secrets into the chat.
 2. Scripted checks are facts. Never weaken, delete or skip an assertion to make a run pass, and never give a
-   PASS verdict when the gate failed (`qa-assist report` refuses it anyway).
+   PASS verdict when the gate failed, or when the run didn't do what the flow spec describes
+   (`qa-assist report` refuses both).
 3. Don't edit `flows/*.md` unless the user asks or approves (approving the drafted set once counts, section
    B); they are the spec. If a flow is ambiguous or wrong, say so in the report.
 4. Don't commit `reports/` or `.env.qa`. Don't post anywhere or open issues/PRs unless asked.
@@ -133,7 +134,8 @@ write and run its script, and show the flow in your summary so they can correct 
 ## C. Writing or refreshing scripts
 
 `qa-assist flows` lists every flow in run order (`after`, ties by id) with its script state:
-`ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped`; plus
+`ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped` · `drift`
+(the script's steps no longer match the spec's numbered steps; the reasons are listed under it); plus
 `after`, `restart` and `timeout` when a flow sets them.
 
 **Review the flow set first** when it already exists (the user's flows, or an older set): flows that
@@ -148,13 +150,29 @@ the set):
 2. Find selectors in the **app's source code** first: `data-testid`, ARIA roles + accessible names,
    `<label>` text, visible button text, i18n message files. Only open the app in a browser if the source
    can't tell you; that's slower.
-3. Write `scripts/<id>.k6.js` with the runtime API below. One `step()` per user-visible action, each with
-   an `expect` that restates the spec's "what good looks like" for that moment. Put real assertions inside
-   the step (`expect(...)`), so the gate catches functional breakage without you. If the flow changes a
-   setting or creates data, end with a step that puts it back where the flow allows. A flow that needs a
-   manual sign-in, 2FA or a captcha: `skip()` with that reason rather than asking mid-run.
-4. `qa-assist stamp <id>`, then run it **and watch it** (`--headed` / `--headless` override
-   `browser.headed` for one run):
+3. **Intent before code.** First restate each numbered spec step as: the user action · where it happens
+   (page and element) · the observable result that proves it worked (from "What good looks like" /
+   "Watch for"). Then write `scripts/<id>.k6.js` from that, with the runtime API below:
+   - **One `step()` per numbered spec step**, titled with the same number and in the spec's order: spec
+     `3. Generate the deck` → `step("3. Generate the deck", …)`. Sub-checks go inside it. Helper steps
+     the spec doesn't describe (sign in first, put a setting back) start with `setup:` or `0.`.
+   - **Drive the UI the way the spec says:** no API shortcut, `page.goto` jump or pre-seeded state where
+     the spec describes a user action, except steps the spec calls setup.
+   - **Make every choice a user would make, explicitly** (language, provider, template, model…), with
+     exact matches, and assert the chosen value: a `hasText: "English"` filter also matches
+     "Auto (English)"; use e.g. `getByRole("option", { name: "English", exact: true })`, then check what
+     is selected.
+   - **Assert the observable result**, not just "no error" or "the element exists". Each step's `expect`
+     restates what good looks like at that moment. Real assertions (`expect(...)`) inside the step let
+     the gate catch functional breakage without you.
+   - Every "What good looks like" and "Watch for" line maps to at least one assertion or a `note()` you
+     check when judging. List the lines that can't be automated in the script's header comment.
+   - If the flow changes a setting or creates data, end with a `setup:` step that puts it back where the
+     flow allows. A flow that needs a manual sign-in, 2FA or a captcha: `skip()` with that reason rather
+     than asking mid-run.
+4. `qa-assist stamp <id>`. It refuses, listing why, when spec steps are missing from the script,
+   duplicated or out of order, or when the script has steps the spec doesn't: fix the script. Then run
+   it **and watch it** (`--headed` / `--headless` override `browser.headed` for one run):
    - start `qa-assist run --only <id> --fail-fast` in the background, then `qa-assist watch latest
      --follow`: it prints each step as it ends, with its screenshot path (`<run>/live.md` has the current
      flow, step, last failure and newest screenshot);
@@ -179,6 +197,8 @@ the set):
      passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid
      flows, change only what the evidence points at, so each rerun counts. Write the cause in
      `NOTES.md` so later flows don't repeat it.
+   - **Passed, but not the spec's journey** (intent review, section D step 7: the wrong item, a skipped
+     choice, a check that passed on the wrong element): a script bug. Fix it and rerun like any other.
    - **Spec mismatch** (the flow asks for something the app doesn't allow by design): don't edit the
      flow; script the closest faithful check and say so in the PR / report.
    - **App bug**: leave it failing: that's a finding. Never weaken, skip or delete an assertion to pass.
@@ -191,6 +211,7 @@ the set):
 
 ```js
 import { flow, flowOptions, step, expect, env, fixture, upload, artifact, snap, note, skip, api } from "../lib/qa.js";
+// Not automated (judged on the screenshots): "the header shows the user's avatar, not initials"
 
 export const options = flowOptions({ timeout: "5m" });
 const report = fixture("../fixtures/report.pdf"); // files for upload: top level only
@@ -198,12 +219,12 @@ const report = fixture("../fixtures/report.pdf"); // files for upload: top level
 export default flow("User can sign in and sign out", async ({ page }) => {
   if (!env.has("TEST_EMAIL", "TEST_PASSWORD")) skip("TEST_EMAIL / TEST_PASSWORD not set");
 
-  await step("open sign-in", async () => {
+  await step("1. Open sign-in", async () => {
     await page.goto(env.url("/login"));
     await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
   }, { expect: "Email and password form, no error banner" });
 
-  await step("sign in", async () => {
+  await step("2. Sign in", async () => {
     await page.getByLabel("Email").fill(env.require("TEST_EMAIL"));
     await page.getByLabel("Password").fill(env.require("TEST_PASSWORD"));
     await page.getByRole("button", { name: "Sign in" }).click();
@@ -214,6 +235,8 @@ export default flow("User can sign in and sign out", async ({ page }) => {
 
 Env names (`TEST_EMAIL` above) are examples: use the names from the app's env, as listed in the flow's
 `requires`.
+
+Step titles start with the spec step's number (`"1. …"`), or `setup:` / `0.` for helper steps.
 
 Runtime API (`lib/qa.js`, k6 browser underneath; the page API is close to Playwright's):
 
@@ -278,7 +301,12 @@ Run the whole thing to the end on your own. Don't ask between flows or between s
      `undefined`/`{{name}}`/`NaN`, error toasts, empty states that should have data, broken layout,
      wrong language, obviously wrong numbers;
    - read its console errors and failed requests (`results.json` has full details and `text`, the
-     page's visible text).
+     page's visible text);
+   - **intent review** (every passed flow): walk its step screenshots in order beside the spec steps
+     (the table at the top of the flow in `review.md`) and confirm the journey is the one the spec
+     describes: the right page, the right data, the choice the spec names, the result it asks for.
+     Record `matches_spec` and `spec_reason` for every step. A "no" is a script bug: fix it, stamp,
+     rerun (section C, step 5), and judge the new run.
    If you can't view images, judge from `text` and mark the step `not-viewed`. Say so in the summary.
 8. **Triage** every failed step or flow as one category: `product-bug` (the app is wrong; cite the error and
    the relevant `app.log` lines), `test-bug` (the script's assumption is wrong and you couldn't fix it in
@@ -302,8 +330,8 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
   "verdict": "fail",
   "summary": "2-4 plain sentences: what works, what's broken, what's new since the last run.",
   "steps": [
-    { "flow": "checkout", "step": 1, "verdict": "ok", "note": "Product page as expected" },
-    { "flow": "checkout", "step": 3, "verdict": "issue", "note": "Card label overlaps the input" },
+    { "flow": "checkout", "step": 1, "verdict": "ok", "note": "Product page as expected", "matches_spec": "yes", "spec_reason": "The first product on /shop is open, as spec step 1 says" },
+    { "flow": "checkout", "step": 3, "verdict": "issue", "note": "Card label overlaps the input", "matches_spec": "yes", "spec_reason": "Guest checkout with the test card" },
     { "flow": "checkout", "step": 4, "verdict": "fail", "note": "Pay stays disabled" }
   ],
   "findings": [
@@ -326,6 +354,9 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
   or the gate failed because of the product) · `inconclusive` (the gate failed only because of test bugs,
   environment or flakiness).
 - step `verdict`: `ok` · `issue` (works, but something's wrong on screen) · `fail` · `not-viewed`.
+- step `matches_spec`: `"yes"` · `"no"`, with `spec_reason`: one line on what the screenshot shows against
+  the spec step. Required for every step of a passed flow. `qa-assist report` refuses `pass` /
+  `pass-with-issues` when any step is `"no"` or a passed flow's step has none.
 - `severity`: `blocker` (a core journey is broken, data loss, security) · `major` (a feature is wrong or
   clearly broken visually) · `minor` (cosmetic, copy) · `info`.
 - `category`: product-bug, visual, content, ux, accessibility, performance, network, console, test-bug,

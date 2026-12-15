@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildReport } from "./report.mjs";
+import { stepNumber } from "./flows.mjs";
 
 export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreRequests = [] }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
@@ -47,6 +48,8 @@ function shapeFlow(r, runDir, ignoreRequests) {
       steps.push({
         index: e.index,
         name: e.name,
+        // The spec step this script step does ("3. …" → 3), "setup" for "setup:" / "0." helpers.
+        specStep: specStepOf(e.name),
         status: e.status,
         ms: e.ms,
         error: e.error,
@@ -83,11 +86,40 @@ function shapeFlow(r, runDir, ignoreRequests) {
     error: r.error,
     ms: r.ms,
     steps,
+    trace: traceRows(r.specSteps ?? [], steps, r.status),
     errorScreenshot: flowErrorShot,
     artifacts: r.artifacts,
     k6: r.k6,
     load: r.load,
   };
+}
+
+function specStepOf(name) {
+  const k = stepNumber(name);
+  return k.kind === "spec" ? k.n : k.kind === "setup" ? "setup" : null;
+}
+
+/** One row per numbered spec step: the script step that did it, its result and screenshot. */
+function traceRows(specSteps, steps, flowStatus) {
+  return specSteps.map((sp) => {
+    const s = steps.find((x) => x.specStep === sp.n);
+    return {
+      spec: sp.n,
+      text: sp.text,
+      step: s?.index ?? null,
+      name: s?.name ?? null,
+      status: s ? s.status : flowStatus === "skipped" ? "skipped" : "not reached",
+      screenshot: s?.screenshot ?? null,
+    };
+  });
+}
+
+function traceTable(f) {
+  const L = ["| Spec step | Script step | Result | Screenshot |", "|---|---|---|---|"];
+  for (const t of f.trace) L.push(`| ${t.spec}. ${cell(t.text)} | ${t.step != null ? `#${t.step} ${cell(t.name)}` : "–"} | ${t.status} | ${t.screenshot ? `\`${t.screenshot}\`` : "–"} |`);
+  const extra = f.steps.filter((s) => s.specStep === "setup" || s.specStep === null);
+  if (extra.length) L.push("", `Not spec steps: ${extra.map((s) => `#${s.index} ${s.name} (${s.status})`).join("; ")}`);
+  return L;
 }
 
 function aggregateNetwork(flows) {
@@ -162,6 +194,11 @@ function summaryMd(r) {
   L.push("|---|---|---|---|---|");
   for (const f of r.flows)
     L.push(`| ${f.id} | ${f.status} | ${f.steps.filter((s) => s.status === "passed").length}/${f.steps.length} | ${sec(f.ms)} | ${cell(f.error?.split("\n")[0]?.slice(0, 160))} |`);
+  const traced = r.flows.filter((f) => f.trace?.length && f.status !== "skipped");
+  if (traced.length) {
+    L.push("", "## Spec steps", "", "Each numbered step of the flow spec beside the script step that did it.");
+    for (const f of traced) L.push("", `### ${f.id}`, "", ...traceTable(f));
+  }
   if (r.notRun.length) {
     L.push("", "## Not run");
     for (const n of r.notRun) L.push(`- ${n.id}: ${n.reason}`);
@@ -203,14 +240,24 @@ function reviewMd(r) {
   L.push("in `judgments.json` (format: qa-assist/AGENTS.md), then run `qa-assist report`. Failed scripted checks");
   L.push("are facts: triage them, never mark them as passing.");
   L.push("");
+  L.push("**Intent review** (every passed flow): walk its step screenshots in order beside the spec steps in");
+  L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
+  L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
+  L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
+  L.push("element) is a script bug: fix the script, stamp, rerun. `qa-assist report` refuses a pass with any \"no\".");
+  L.push("");
   L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
     if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: \`qa-assist/${f.script}\`${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
+    if (f.trace?.length && f.status !== "skipped") L.push("", ...traceTable(f));
     for (const s of f.steps) {
+      const sp = typeof s.specStep === "number" ? f.trace?.find((t) => t.spec === s.specStep) : null;
       L.push("", `### ${f.id} #${s.index} ${s.name}: ${s.status} (${sec(s.ms)})`);
       L.push(`- [ ] judged`);
+      if (sp) L.push(`- [ ] matches spec step ${sp.spec}: ${sp.text}`);
+      else if (s.specStep === "setup") L.push(`- [ ] matches spec: setup step (not in the spec); check it set up what the flow needs`);
       if (s.expect) L.push(`- expect: ${s.expect}`);
       if (s.screenshot) L.push(`- screenshot: \`${s.screenshot}\``);
       for (const sn of s.snaps) L.push(`- extra screenshot (${sn.label}): \`${sn.screenshot}\``);

@@ -8,6 +8,7 @@ export const SEVERITIES = ["blocker", "major", "minor", "info"];
 export const CATEGORIES = ["product-bug", "visual", "content", "ux", "accessibility", "performance", "network", "console", "test-bug", "environment", "flaky"];
 export const SOURCES = ["check", "agent", "network", "console"];
 const STEP_VERDICTS = ["ok", "issue", "fail", "not-viewed"];
+const MATCHES_SPEC = ["yes", "no"];
 
 export const REPORT_HELP = `qa-assist report [run-dir]
 
@@ -77,7 +78,25 @@ export function validateJudgments(j, results, runDir) {
   steps.forEach((s, i) => {
     if (!stepOf(s?.flow, s?.step)) errors.push(`steps[${i}]: unknown step ${s?.flow} #${s?.step}`);
     if (!STEP_VERDICTS.includes(s?.verdict)) errors.push(`steps[${i}]: verdict must be one of ${STEP_VERDICTS.join(", ")}`);
+    if (s?.matches_spec !== undefined) {
+      if (!MATCHES_SPEC.includes(s.matches_spec)) errors.push(`steps[${i}]: matches_spec must be "yes" or "no"`);
+      if (typeof s.spec_reason !== "string" || !s.spec_reason.trim()) errors.push(`steps[${i}]: matches_spec needs a one-line spec_reason (what the screenshot shows against the spec step)`);
+    }
   });
+
+  // Intent review: a passing run proves nothing if the script didn't do what the spec describes.
+  const passing = j.verdict === "pass" || j.verdict === "pass-with-issues";
+  const mismatched = steps.filter((s) => s?.matches_spec === "no");
+  if (passing && mismatched.length)
+    errors.push(`verdict "${j.verdict}" not allowed: ${mismatched.map((s) => `${s.flow} #${s.step}`).join(", ")} ${mismatched.length > 1 ? "don't" : "doesn't"} match the flow spec (matches_spec: "no"). That's a script bug: fix the script, \`qa-assist stamp\`, rerun the flow (AGENTS.md section C, step 5)`);
+  for (const f of results.flows) {
+    if (f.status !== "passed") continue;
+    const unchecked = f.steps.filter((s) => !MATCHES_SPEC.includes(steps.find((x) => x?.flow === f.id && x?.step === s.index)?.matches_spec));
+    if (!unchecked.length) continue;
+    const msg = `passed flow ${f.id}: step${unchecked.length > 1 ? "s" : ""} ${unchecked.map((s) => `#${s.index}`).join(", ")} ${unchecked.length > 1 ? "have" : "has"} no matches_spec (intent review: walk the screenshots against the spec steps)`;
+    if (passing) errors.push(`verdict "${j.verdict}" not allowed: ${msg}`);
+    else warnings.push(msg);
+  }
 
   for (const f of results.flows) {
     for (const s of f.steps) {
@@ -168,9 +187,12 @@ ${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thu
           const sj = stepJ.get(`${f.id}#${s.index}`);
           const ic = s.status === "failed" ? `<span class="t-bad">✕</span>` : sj?.verdict === "issue" || sj?.verdict === "fail" ? `<span class="t-warn">!</span>` : s.status === "skipped" ? "–" : `<span class="t-ok">✓</span>`;
           const note = sj?.note ?? (s.status === "failed" ? "Check failed" : sj ? "" : "not judged");
+          const sp = typeof s.specStep === "number" ? (f.trace ?? []).find((t) => t.spec === s.specStep) : null;
+          const specLine = sp ? `<div class="lbl small">spec ${sp.spec}: ${esc(sp.text)}</div>` : s.specStep === "setup" ? `<div class="lbl small">setup (not a spec step)</div>` : "";
+          const match = sj?.matches_spec === "no" ? `<div class="small t-bad">✕ not what the spec says: ${esc(sj.spec_reason)}</div>` : sj?.matches_spec === "yes" ? `<div class="small t-ok" title="${esc(sj.spec_reason)}">matches spec</div>` : "";
           const shots = [s.screenshot, ...s.snaps.map((x) => x.screenshot)].filter(Boolean);
           return `<div class="step"><div class="shotwrap">${shots[0] ? `<img class="shot${s.status === "failed" ? " failed" : ""}" src="${esc(shots[0])}" alt="${esc(s.name)}" loading="lazy">` : `<div class="shot empty">no screenshot</div>`}${shots.length > 1 ? `<span class="more">+${shots.length - 1}</span>` : ""}</div>
-<div class="small">${ic} ${s.index} ${esc(s.name)} <span class="lbl">${sec(s.ms)}</span></div><div class="lbl small">${esc(note)}</div>${shots
+<div class="small">${ic} ${s.index} ${esc(s.name)} <span class="lbl">${sec(s.ms)}</span></div>${specLine}<div class="lbl small">${esc(note)}</div>${match}${shots
             .slice(1)
             .map((x) => `<img class="hidden-shot" src="${esc(x)}" alt="extra">`)
             .join("")}</div>`;

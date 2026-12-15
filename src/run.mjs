@@ -97,6 +97,8 @@ export async function cmdRun(argv) {
   process.on("SIGTERM", onSignal);
   for (const f of flows) if (f.state === "stale" || f.state === "unstamped")
     console.log(c.yellow(`warning: ${f.id}: script is ${f.state} (flow spec changed or never stamped); regenerate it and run \`qa-assist stamp ${f.id}\``));
+  for (const f of flows) if (f.state === "drift")
+    console.log(c.yellow(`warning: ${f.id}: script drift (its steps don't match flows/${path.basename(f.spec)}: ${f.drift[0]}); fix it and run \`qa-assist stamp ${f.id}\``));
 
   let app;
   let exitCode = 0;
@@ -314,6 +316,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
     spec: flow.spec ? path.relative(qaDir, flow.spec) : null,
     script: path.relative(qaDir, flow.script),
     scriptState: flow.state,
+    specSteps: flow.specSteps ?? [],
     status,
     error,
     ms,
@@ -332,6 +335,7 @@ function skippedResult(flow, reason, qaDir) {
     spec: flow.spec ? path.relative(qaDir, flow.spec) : null,
     script: path.relative(qaDir, flow.script),
     scriptState: flow.state,
+    specSteps: flow.specSteps ?? [],
     status: "skipped",
     error: reason,
     ms: 0,
