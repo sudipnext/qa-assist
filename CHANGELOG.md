@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.5.0
+
+Building the scripts and running QA are two separate phases, started by two user commands. **"build
+scripts"** / "build <flow>": the agent reads the app, writes, watches, fixes and stamps scripts (new
+flows, `stale` or `drift` ones, a script the user says broke). **"run QA"** / "start QA" once set up: it
+runs the built scripts and reports; it never builds or fixes anything and asks nothing mid-run, so
+later runs are fast and their results can't be "fixed" mid-run. First-time setup still builds the
+approved set once.
+
+- A QA run (no `--only`, or `--only` with several ids) goes ahead with the built (`ok`) flows and skips
+  the rest: `missing-script`, `unstamped`, `drift` and `no-spec` with reason `not built`, `stale` with
+  `spec changed, rebuild`. It never refuses, and exits non-zero only on real failures. `--strict` makes
+  unbuilt flows fail the gate (for CI). `--only <one id>` runs that flow whatever its state, for
+  building a script. `results.json` → `run.notBuilt` lists the skipped ids and `gate.unbuilt` counts
+  them.
+- `run`, `summary.md`, `review.md`, `report.html` and `qa-assist report` end with one line when flows
+  were skipped as unbuilt: `Not built: <ids>. Say "build scripts" to build them.`
+- `results.json` → `run.scripts` records the hash of every selected script and flow spec, checked again
+  when the run ends. `run.frozen` is `true` when every flow that ran was built and none of those files
+  changed during the run; otherwise `run.changedDuringRun` / `run.unbuilt` say why, and `run`,
+  `summary.md`, `report.html` and `qa-assist report` warn ("scripts changed during the run").
+- Timing: `run.timing` (total, app start, restarts, each flow) and a wall-clock line at the end of
+  `run`, in `summary.md` and in `report.html`.
+- Playbook, skill, guide and README: section C is "Build scripts" (watch, `--fail-fast`, fix and rerun
+  live there). Section D, "Running QA", runs frozen scripts: one run, no `--fail-fast`, no script edits,
+  no reruns to get a pass. A failure that is the script's fault, or a passed flow that isn't the spec's
+  journey (intent review "no"), is triaged `test-bug` and listed as "needs rebuild", for the next
+  "build scripts".
+
+**Building is cheap**, because paid flows cost real money:
+- `qa-assist run --env KEY=VALUE` (repeatable) passes extra env vars to the k6 scripts (`__ENV`) and
+  records them in `results.json` → `run.env`. Keys that look like secrets (`KEY`, `TOKEN`, `SECRET`,
+  `PASSWORD` in the name) and the runner's own (`QA_*`, `K6_*`) are refused: secrets stay in `.env.qa`.
+- `--env QA_REUSE_<THING>=<id>` is a build-only reuse switch: only with `--only <one id>` (a QA run
+  refuses it). The run gets `run.reuse: true`, is never `frozen`, and `run`, `summary.md`, `report.html`
+  and `qa-assist report` label it "build run (reused state)".
+- Runtime (`lib/qa.js` 0.3.0): `step(name, fn, { skip: reason })` records the step as skipped without
+  running it and the flow goes on (the steps that create the reused item). `skip()` still skips the
+  whole flow.
+- Playbook section C, skill, guide, README and the flow template: read the repo before the first run
+  (step → element map in the script header), reuse costly state while fixing later steps, at most 3
+  runs per paid/expensive flow that recreate it (the final recorded run included), and the final
+  recorded run goes from the start without a reuse switch. `--fail-fast` also ends a flow at a failed
+  soft step, so leave it off once a soft step fails on a known app bug.
+
 ## 0.4.0
 
 Flows are whole journeys, you can watch a run as it happens, and scripts have to follow the flow spec.

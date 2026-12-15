@@ -64,8 +64,18 @@ Step-by-step walkthrough, including how to write flows: [docs/GUIDE.md](docs/GUI
    answer: **headed or headless browser** (headless if you don't care; saved as `browser.headed`), the
    env names to copy into `.env.qa`, and anything serious (a shared or deployed environment, a paid
    provider). Reply "go" or say what to change. That one answer approves the whole flow set.
-3. It writes the scripts, runs every flow to the end, fixes and reruns its own script failures, judges
+3. It **builds the scripts** (writes them, runs each one alone, fixes and reruns its own script
+   failures), then **runs QA** on the frozen scripts: one run of every flow, no script edits. It judges
    every screenshot and replies with the verdict. No check-ins in between.
+
+After that, two things to say:
+
+- **"build scripts"** (or "build <flow>"): the agent writes, watches, fixes and stamps scripts for new
+  flows, flows whose spec changed (`stale`) or drifted (`drift`), and any script you say broke.
+- **"run QA"** (or "start QA"): it runs the built scripts and reports, fast. It never builds or fixes
+  anything during a QA run and asks nothing mid-run. Flows without a built script are skipped and the
+  report ends with `Not built: <ids>. Say "build scripts" to build them.` A script that broke because
+  the app changed is reported as *needs rebuild*, for the next "build scripts".
 
 It only asks for what only you can do (secrets, a manual sign-in or 2FA) or what's hard to undo
 (deleting real data, testing production or a shared environment, spending money). It never tests
@@ -152,11 +162,11 @@ screenshots beside the flow's steps (`summary.md` and `review.md` list them side
 | `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow; refuses (exit 1, listing why) when the script's steps don't match the flow's numbered steps |
 | `qa-assist discover [--json] [--ports 3000,8080]` | read-only: local ports that answer HTTP, with status, page title and server header |
 | `qa-assist doctor` | k6, browser, config, `.env.qa` key names (never values), app, flows |
-| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--fail-fast] [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), print one line per finished step, collect evidence. `--fail-fast` ends a flow at its first failed step, soft steps included |
+| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--fail-fast] [--strict] [--env K=V]… [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), print one line per finished step and the wall-clock time per flow and in total, collect evidence. A QA run (no `--only`, or several ids) runs the built (`ok`) flows and skips the rest as `not built` (`stale`: `spec changed, rebuild`), ending with a `Not built: …` line; it exits non-zero only on real failures, or with `--strict` (CI) on unbuilt flows too. `--only <one id>` runs that flow whatever its state (building a script). `--fail-fast` ends a flow at its first failed step, soft steps included. `--env KEY=VALUE` (repeatable) passes an id to the scripts' `__ENV` and records it (keys with KEY/TOKEN/SECRET/PASSWORD are refused); `--env QA_REUSE_<THING>=<id>` is a build-only reuse switch, only with `--only <one id>`, and labels the run "build run (reused state)", never frozen |
 | `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
 | `qa-assist watch [run-dir\|latest] [--follow]` | what a run is doing now (`live.md`); `--follow` prints each step as it ends, with its screenshot path, until the run ends. Exit 0 finished, 1 still running |
 | `qa-assist stop [run-dir\|latest] [--all]` | stop the running flow and its browser; it's recorded as `stopped` (not failed) and the flows `after` it are skipped. `--all` also skips the flows not started yet |
-| `qa-assist report [run-dir]` | validate the agent's `judgments.json` (no Pass with a `matches_spec: "no"` step, or an unreviewed passed flow), rebuild `report.html` |
+| `qa-assist report [run-dir]` | validate the agent's `judgments.json` (no Pass with a `matches_spec: "no"` step, or an unreviewed passed flow), rebuild `report.html`; warns when scripts changed during the run, and ends with the `Not built: …` line when the run skipped unbuilt flows |
 | `qa-assist update` | refresh the files qa-assist owns in this repo |
 | `qa-assist upgrade` | update the installed tool (`git pull` in `~/.qa-assist`) |
 | `qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
@@ -185,10 +195,25 @@ timeout: 25m           # this flow's time limit; default qa.config.json flowTime
 that's empty, `app.stop` then `app.start`; it waits for `app.healthPath` and records `restarted app before
 <id> (Ns)` in the run summary.
 
+**Build scripts, then run QA.** Building a script (write it, run it alone with `--only <id>`, watch, fix,
+`stamp`, rerun) happens only when you say "build scripts". A QA run runs the built scripts
+(`ok` in `qa-assist flows`) once, without edits, and skips the rest. `results.json` records the script
+and flow hashes it used and `frozen: true` when every flow that ran was built and none changed during
+the run; otherwise `summary.md`, `report.html` and `qa-assist report` warn. `run.notBuilt` lists the
+skipped unbuilt flows. `run.timing` has the wall-clock time per flow and in total.
+
+**Building paid flows cheaply.** The agent reads the repo before the first run (a step → element map in
+the script header), and once a run has made the costly item (a generated deck, an upload) it fixes later
+steps against it: `qa-assist run --only <id> --env QA_REUSE_DECK=<id>` skips the steps that create it
+(`step(name, fn, { skip: reason })`) and a `setup:` step opens the existing item. `results.json` records
+`run.env` and `run.reuse: true`; such a run is labelled "build run (reused state)" and is never frozen.
+At most 3 runs per paid flow recreate the costly state, the final recorded run included; that final run
+goes from the start without the switch, and a QA run refuses `QA_REUSE_*`.
+
 **Watching a run.** While a flow runs, `run` prints a line per finished step (`  ✓ 03 open settings 2.1s`
 / `  ✗ 05 save 3.0s  <error>`) and keeps `<run>/live.md` (flow, step, elapsed, last failure, newest
 screenshot) and `<run>/live.jsonl` (every event as it happens) current. The agent runs a script it's
-still fixing in the background with `--fail-fast`, follows it with `qa-assist watch latest --follow`, looks
+still building in the background with `--fail-fast`, follows it with `qa-assist watch latest --follow`, looks
 at each step screenshot as it appears and, when the script is wrong, runs `qa-assist stop latest`, fixes
 it and reruns that flow, instead of waiting for the whole run (or a paid flow) to finish.
 
@@ -202,7 +227,7 @@ it and reruns that flow, instead of waiting for the whole run (or a paid flow) t
 | `review.md` | the agent's judging worksheet: each flow's numbered steps beside the script steps, then one entry per step |
 | `results.json` | every fact the CLI recorded |
 | `live.md`, `live.jsonl` | the run as it happens: current state, and every event (step start/end, notes, failures) |
-| `summary.md` | short overview: flows, each numbered flow step beside its script step, result and screenshot, and what's new or fixed since the last run |
+| `summary.md` | short overview: flows, wall-clock time per flow and in total, each numbered flow step beside its script step, result and screenshot, and what's new or fixed since the last run |
 | `judgments.json`, `report.md` | written by the agent |
 | `screens/`, `artifacts/`, `k6/`, `app.log` | evidence |
 
@@ -222,6 +247,11 @@ These come from k6 browser:
 
 Full list: [CHANGELOG.md](CHANGELOG.md).
 
+- **0.5.0:** two commands, "build scripts" and "run QA": a QA run runs the built scripts and skips
+  unbuilt flows (`Not built: …` line; `--strict` fails the gate on them), records the script hashes and
+  whether the run was `frozen`, and shows the wall-clock time per flow and in total. Building paid flows
+  is cheap: `run --env QA_REUSE_<THING>=<id>` reuses costly state while fixing later steps ("build run
+  (reused state)"), `step(…, { skip })`, and a 3-run cap per paid flow.
 - **0.4.0:** flows are whole journeys (`after`, `restart: before`, per-flow `timeout`); watch a run live
   (`watch`, `stop`, `--fail-fast`, per-step screenshots as they happen); scripts follow the flow spec
   (one numbered `step()` per flow step, `stamp` refuses and `flows` shows `drift` otherwise, and the

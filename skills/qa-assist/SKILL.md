@@ -1,6 +1,6 @@
 ---
 name: qa-assist
-description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
+description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'build scripts' / 'build <flow>', or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
 ---
 
 # qa-assist
@@ -30,9 +30,43 @@ Look for `qa-assist/qa.config.json` from the repo root.
 
 Read `qa-assist/AGENTS.md` and follow it. It is versioned with the repo and is the source of truth:
 the one opening message (section 0), setup (A), drafting flows for a single approval of the set (B),
-writing scripts for approved flows and fixing their failures yourself (C), and the full QA run, every flow
-finished before judging: run → fix and rerun script failures → judge every screenshot → triage →
-`judgments.json` → `qa-assist report` → `report.md` → reply (D).
+building scripts for approved flows and fixing their failures yourself (C), and running QA on the frozen
+scripts: one run → judge every screenshot → triage → `judgments.json` → `qa-assist report` →
+`report.md` → reply (D).
+
+## Two commands: "build scripts" and "run QA"
+
+Building scripts and running QA are separate, and scripts are built only when the user asks:
+
+- **"build scripts"** / "build <flow>" → section C. All the script work happens here: read the app,
+  write, run the flow alone (`qa-assist run --only <id> --fail-fast`), watch, fix,
+  `qa-assist stamp <id>`, rerun. Build what's new (`missing-script`), `stale` or `drift`, and any
+  script the user says broke.
+- **"run QA"** / "start QA" once set up → section D: run the built scripts and report. A QA run never
+  builds or fixes anything and asks nothing mid-run. `qa-assist run` goes ahead with the built (`ok`)
+  flows and skips the rest: `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as
+  `spec changed, rebuild`. It exits non-zero only on real failures (`--strict` makes unbuilt flows fail
+  the gate, for CI). The run, `summary.md`, `report.html`, `qa-assist report` and your `report.md` end
+  with one line: `Not built: <ids>. Say "build scripts" to build them.` The scripts are frozen: **one**
+  run, no `--fail-fast`, no script edits, no reruns to get a pass. After it: screenshot review, triage,
+  intent review and the report. Judging adds findings; it never changes a result. A failure that is the
+  script's fault (the app changed, a selector out of date) is triaged `test-bug` and listed as **needs
+  rebuild**; it gets rebuilt when the user says "build scripts". `results.json` records the script
+  hashes and `frozen`; `qa-assist report` warns "scripts changed during the run" when a script or flow
+  file changed mid-run. The run prints the wall-clock time per flow and in total.
+- **First-time setup** ("start QA" on a fresh repo) still builds the approved set once (C), since there
+  is nothing to run yet, then runs QA (D).
+
+**Build cheaply** (paid flows cost real money): read the repo before the first run and map every spec
+step to its real route, component and element (aria-label, role, i18n text, dialogs and tours that pop
+up), with a step → element map in the script header; runs confirm a script, they aren't how selectors
+are found. Once a run has made the costly item (a generated deck, an upload), fix later steps against
+it: an optional build switch `QA_REUSE_<THING>=<id>` makes the creating steps `{ skip: … }` and a
+`setup:` step opens the item; run it as `qa-assist run --only <id> --env QA_REUSE_<THING>=<id>` (a
+"build run (reused state)", never frozen). At most 3 runs per paid/expensive flow that recreate the
+costly state, the final recorded run included; past that, report what's left. The final recorded run is
+the full flow from the start, once, without a reuse switch. "run QA" never uses one (`qa-assist run`
+refuses `QA_REUSE_*` without `--only <one id>`).
 
 Draft flows as **whole user journeys**, start to finish: when one flow needs state another creates (a
 record, an upload, saved settings) or they are steps of one user task, make them one flow, never
@@ -68,12 +102,13 @@ the user action, where it happens (page and element), and the observable result 
 has the table) and confirm the journey is the one the user described: the right page, the right data,
 the right result. Record `matches_spec: "yes"` or `"no"` with a one-line `spec_reason` for every step in
 `judgments.json`. A "no" (wrong item, a skipped choice, a check that passed on the wrong element) is a
-script bug: fix it, stamp, rerun the flow. `qa-assist report` refuses a pass with any "no", or with a
+script bug: triage it `test-bug` and list the flow as "needs rebuild" (rebuilt when the user says
+"build scripts", then QA runs again). `qa-assist report` refuses a pass with any "no", or with a
 passed flow whose steps have no `matches_spec`.
 
-## Watch a script while it runs
+## Watch a script while you build it
 
-While a script is new or being fixed, don't wait for the run to end:
+While a script is new or being fixed (building it, never during a QA run), don't wait for the run to end:
 
 1. Run the flow in the background: `qa-assist run --only <id> --fail-fast`.
 2. Follow it: `qa-assist watch latest --follow` prints each step as it ends, with its screenshot path
@@ -83,7 +118,7 @@ While a script is new or being fixed, don't wait for the run to end:
 4. When a step is wrong because of the script (wrong element, wrong page, a required choice not made,
    waiting on the wrong thing): `qa-assist stop latest`, fix the script, `qa-assist stamp <id>`, rerun
    that flow.
-5. Once the script behaves, do one full run without `--fail-fast` for the record.
+5. Once the script behaves, run that flow once more without `--fail-fast` to confirm it.
 
 Paid flows: watch them closely, so a broken script doesn't spend credits on later steps.
 

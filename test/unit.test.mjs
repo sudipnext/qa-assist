@@ -217,7 +217,7 @@ test("playbook and skill: ask once, no staged checkpoints", () => {
     assert.match(doc, /browser\.headed/);
     assert.match(doc, /one message|\*\*one\*\* message/i);
   }
-  assert.match(agents, /Finish every flow/);
+  assert.match(agents, /One run is the result/); // a QA run reports, it never fixes and reruns
   assert.match(agents, /shall I continue/); // named as forbidden
 });
 
@@ -489,4 +489,17 @@ test("docs: scripts follow the flow spec (traceability, intent before code, inte
   // The flow template's own steps are traceable.
   const tpl = readFileSync(path.join(root, "templates", "qa-assist", "flows", "_template.md"), "utf8");
   assert.deepEqual(specSteps(tpl).map((s) => s.n), [1, 2, 3, 4]);
+});
+
+test("docs: build scripts first, then run QA on frozen scripts", () => {
+  const root = path.join(here, "..");
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8").replace(/\s+/g, " ").toLowerCase();
+    for (const s of ["--strict", "not built", "build scripts", "run qa", "needs rebuild", "frozen", "scripts changed during the run"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
+    assert.ok(!doc.includes("--allow-unbuilt"), `${rel}: --allow-unbuilt is gone`);
+  }
+  const help = spawnSync(process.execPath, [CLI, "run", "--help"], { encoding: "utf8" }).stdout;
+  assert.match(help, /--strict/);
+  assert.doesNotMatch(help, /--allow-unbuilt/);
+  assert.match(help, /--only <one id>/);
 });

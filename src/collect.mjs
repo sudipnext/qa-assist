@@ -5,12 +5,14 @@
 //   report.html   the visual report (scripted results only until the agent adds judgments.json)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { buildReport } from "./report.mjs";
+import { buildReport, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
 
-export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreRequests = [] }) {
+export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [] }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
-  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error");
+  // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
+  const unbuilt = (run.notBuilt ?? []).length;
+  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0);
   const stopped = outFlows.filter((f) => f.status === "stopped").length;
   const gate = {
     // stopped: no check failed, but a flow was cut short by `qa-assist stop`, so nothing is proven.
@@ -19,6 +21,8 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreR
     passed: outFlows.filter((f) => f.status === "passed").length,
     failed: outFlows.filter((f) => f.status === "failed" || f.status === "error").length,
     skipped: outFlows.filter((f) => f.status === "skipped").length,
+    unbuilt,
+    strict: !!strict,
     stopped,
     appFailed: !!appFailed,
   };
@@ -183,12 +187,16 @@ const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, "
 function summaryMd(r) {
   const L = [];
   const { run, gate } = r;
-  L.push(`# QA run ${run.id}`);
+  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : `# QA run ${run.id}`);
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
-  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${gate.stopped ? `, ${gate.stopped} stopped` : ""}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
+  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gateCounts(gate)}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
+  if (Object.keys(run.env ?? {}).length) L.push(`- Env (--env): ${Object.entries(run.env).map(([k, v]) => `\`${k}=${v}\``).join(" ")}`);
+  if (run.timing) L.push(`- Time (wall clock): ${timingLine(run.timing)}`);
+  for (const w of frozenWarnings(run)) L.push(`- **Warning:** ${w}`);
+  if (run.frozen) L.push("- Frozen: every flow that ran used its saved, built script; none changed during the run");
   L.push("");
   L.push("| Flow | Status | Steps | Time | Error |");
   L.push("|---|---|---|---|---|");
@@ -227,6 +235,8 @@ function summaryMd(r) {
       L.push(`| ${f.id} | ${l.vus ?? "–"} | ${l.iterations ?? "–"} | ${v(l.LCP?.p75)} | ${v(l.CLS?.p75, "")} | ${v(l.INP?.p75)} | ${l.checks ? `${Math.round(l.checks.rate * 100)}%` : "–"} |`);
     }
   }
+  const nb = notBuiltLine(run);
+  if (nb) L.push("", nb);
   L.push("");
   return L.join("\n");
 }
@@ -244,12 +254,17 @@ function reviewMd(r) {
   L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
   L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
   L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
-  L.push("element) is a script bug: fix the script, stamp, rerun. `qa-assist report` refuses a pass with any \"no\".");
+  L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
+  L.push("`qa-assist report` refuses a pass with any \"no\".");
+  L.push("");
+  L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
+  L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
+  L.push("followed by a new run.");
   L.push("");
   L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
-    if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: \`qa-assist/${f.script}\`${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
+    if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
     if (f.trace?.length && f.status !== "skipped") L.push("", ...traceTable(f));
     for (const s of f.steps) {
@@ -274,6 +289,8 @@ function reviewMd(r) {
     L.push("", "## Not run (write or refresh these scripts)");
     for (const n of r.notRun) L.push(`- ${n.id}: ${n.reason}`);
   }
+  const nb = notBuiltLine(r.run);
+  if (nb) L.push("", `${nb} (A QA run never builds them; list them in report.md with this line.)`);
   L.push("");
   return L.join("\n");
 }
