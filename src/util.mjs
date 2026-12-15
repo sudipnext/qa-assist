@@ -1,6 +1,6 @@
 // Shared helpers for the qa-assist CLI. Node >= 20, no dependencies.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -58,7 +58,7 @@ export function loadConfig(qaDir) {
       logs: app.logs ?? "",
       cwd: app.cwd ?? "..",
     },
-    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", ...(raw.browser ?? {}) },
+    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, ...(raw.browser ?? {}) },
     maskSelectors: raw.maskSelectors ?? [],
     flowTimeout: raw.flowTimeout ?? "10m",
     load: { vus: 5, duration: "1m", ...(raw.load ?? {}) },
@@ -127,6 +127,59 @@ export function findBrowser(config) {
   }
   const mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
   return existsSync(mac) ? mac : null;
+}
+
+/**
+ * Headed or headless for a run. Load runs are always headless. Otherwise, first match wins:
+ * --headless, --headed, QA_HEADED (process env, then .env.qa), qa.config.json browser.headed (default false).
+ */
+export function resolveHeaded({ mode = "functional", args = {}, config, env = process.env, envFile = {} } = {}) {
+  if (mode === "load") return false;
+  if (args.headless) return false;
+  if (args.headed) return true;
+  const raw = env.QA_HEADED ?? envFile.QA_HEADED;
+  if (raw !== undefined && String(raw).trim() !== "") return /^(1|true|yes|on)$/i.test(String(raw).trim());
+  return config?.browser?.headed === true;
+}
+
+/**
+ * Can a headed browser open a window here? Only Linux needs a check: Chrome needs an X display
+ * (DISPLAY), and under GNOME/Wayland the Xwayland auth file (XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*).
+ * Returns { ok, env, message, fix }: `env` holds variables to add to the k6 env (an auto-detected XAUTHORITY).
+ */
+export function displayCheck({ platform = process.platform, env = process.env, uid = process.getuid?.() } = {}) {
+  if (platform !== "linux") return { ok: true, env: {}, message: `${platform}: no display setup needed` };
+  const runtimeDir = env.XDG_RUNTIME_DIR || (uid !== undefined ? `/run/user/${uid}` : null);
+  const xauth = env.XAUTHORITY ? null : findXwaylandAuth(runtimeDir);
+  const extra = xauth ? { XAUTHORITY: xauth } : {};
+  if (!env.DISPLAY) {
+    const fix = `set DISPLAY=:0 (your desktop's X display; \`echo $DISPLAY\` in a desktop terminal)${xauth ? ` and XAUTHORITY=${xauth}` : env.XAUTHORITY ? "" : "; on GNOME/Wayland also XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*"}, in your shell or qa-assist/.env.qa, or run headless (--headless, or browser.headed: false)`;
+    return { ok: false, env: extra, message: "headed browser but no DISPLAY: Chrome can't open a window", fix };
+  }
+  return {
+    ok: true,
+    env: extra,
+    message: `display ${env.DISPLAY}${env.XAUTHORITY ? `, XAUTHORITY ${env.XAUTHORITY}` : xauth ? `, XAUTHORITY auto-detected: ${xauth}` : ""}`,
+  };
+}
+
+function findXwaylandAuth(dir) {
+  if (!dir) return null;
+  let names;
+  try {
+    names = readdirSync(dir).filter((n) => n.startsWith(".mutter-Xwaylandauth."));
+  } catch {
+    return null;
+  }
+  const files = names.map((n) => path.join(dir, n)).map((p) => {
+    try {
+      return { p, t: statSync(p).mtimeMs };
+    } catch {
+      return null;
+    }
+  }).filter(Boolean);
+  files.sort((a, b) => b.t - a.t);
+  return files[0]?.p ?? null;
 }
 
 export function parseArgs(argv, spec) {

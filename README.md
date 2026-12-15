@@ -54,18 +54,22 @@ Step-by-step walkthrough, including how to write flows: [docs/GUIDE.md](docs/GUI
 
 ## Use
 
-**Start QA** (once per repo): ask your agent *"Start QA"*. It sets things up with you in four stages and
-waits for your OK after each:
+**Start QA** (once per repo): ask your agent *"Start QA"*. It works things out from the repo and asks you
+**once**:
 
-1. **Setup:** it creates `qa-assist/` (`qa.config.json`, `flows/`, `scripts/`, `fixtures/`, gitignored
-   `reports/` and `.env.qa`) and asks where to test: a deployed URL such as staging, an app already
-   running on your machine (with your OK it runs `qa-assist discover` to find it), or an app it starts
-   for you (it names the start commands it found: a compose service, a dev script, a Makefile target).
-   It never scans ports, starts containers or tests production without asking.
-2. **Flows:** you write them, or it proposes a short list of flow ideas, drafts the ones you pick and
-   waits for your approval.
-3. **Scripts:** it writes k6 scripts for the approved flows only.
-4. **Run + report.**
+1. It creates `qa-assist/` (`qa.config.json`, `flows/`, `scripts/`, `fixtures/`, gitignored `reports/`
+   and `.env.qa`), finds your app (already running on localhost via the read-only `qa-assist discover`,
+   or the start command your repo documents), and drafts a few flows.
+2. It sends **one** message: what it set up, the drafted flows, and the few questions only you can
+   answer: **headed or headless browser** (headless if you don't care; saved as `browser.headed`), the
+   env names to copy into `.env.qa`, and anything serious (a shared or deployed environment, a paid
+   provider). Reply "go" or say what to change. That one answer approves the whole flow set.
+3. It writes the scripts, runs every flow to the end, fixes and reruns its own script failures, judges
+   every screenshot and replies with the verdict. No check-ins in between.
+
+It only asks for what only you can do (secrets, a manual sign-in or 2FA) or what's hard to undo
+(deleting real data, testing production or a shared environment, spending money). It never tests
+production.
 
 **Env:** create `qa-assist/.env.qa` (gitignored) and copy into it the variables the tests need from your
 app's existing env file, keeping the names your app already uses. The agent tells you which names; it
@@ -77,8 +81,8 @@ Or set it up by hand:
 qa-assist init --link-agents
 ```
 
-**Say what to test**: write `qa-assist/flows/<id>.md` (or `qa-assist new <id>`), or describe it in chat
-and let the agent draft it for your review:
+**Say what to test**: write `qa-assist/flows/<id>.md` (or `qa-assist new <id>`), or describe it in chat:
+the agent drafts the flow, scripts and runs it, and shows you the flow so you can correct it:
 
 ```markdown
 ---
@@ -138,7 +142,7 @@ the URL, title, visible text, console errors, failed requests and timing. The fu
 | `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow |
 | `qa-assist discover [--json] [--ports 3000,8080]` | read-only: local ports that answer HTTP, with status, page title and server header |
 | `qa-assist doctor` | k6, browser, config, `.env.qa` key names (never values), app, flows |
-| `qa-assist run [--only ids] [--tag t] [--headed] [--skip-start] [--keep-app]` | start the app if needed, run the scripts, collect evidence |
+| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--skip-start] [--keep-app]` | start the app if needed, run every selected script (a failure doesn't stop the rest), collect evidence |
 | `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
 | `qa-assist report [run-dir]` | validate the agent's `judgments.json`, rebuild `report.html` |
 | `qa-assist update` | refresh the files qa-assist owns in this repo |
@@ -146,6 +150,13 @@ the URL, title, visible text, console errors, failed requests and timing. The fu
 | `qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
 
 `run` exit codes: `0` all scripted checks passed · `1` a check failed · `2` usage/config · `3` the app didn't come up.
+
+**Headed or headless.** `browser.headed` in `qa.config.json` (default `false`) sets it for every run; the
+agent asks once when it sets QA up and saves your answer. `run --headed` / `--headless` override it for one
+run, and so does `QA_HEADED=1` / `QA_HEADED=0` in your shell or `.env.qa`. `--load` runs are always
+headless. Headed on Linux needs a display: `qa-assist doctor` warns when `DISPLAY` is unset, and on
+GNOME/Wayland it finds the Xwayland auth file (`/run/user/<uid>/.mutter-Xwaylandauth.*`) and passes it as
+`XAUTHORITY` when that isn't set.
 
 ## A run dir
 
@@ -171,6 +182,12 @@ These come from k6 browser:
 - No trace viewer or video. Step screenshots and logs stand in for them.
 - No download events. `artifact()` fetches files with the browser's session instead.
 - `locator.setInputFiles` doesn't exist. `upload()` uses an element handle instead.
+
+## Changes
+
+- **0.3.0:** the agent asks once at the start (one message, one "go" for the drafted flows) and finishes
+  every flow on its own: it fixes and reruns its script failures before judging. New `browser.headed`
+  setting and `run --headless`; `doctor` checks the display for headed runs.
 
 ## Develop
 

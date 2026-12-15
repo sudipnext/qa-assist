@@ -16,7 +16,7 @@ const ready = which("k6") && findBrowser({});
 test("init → run → judge → report", { skip: !ready && "k6 or Chrome not installed", timeout: 300_000 }, () => {
   const repo = mkdtempSync(path.join(os.tmpdir(), "qa-assist-e2e-"));
   cpSync(path.join(here, "fixtures", "app", "server.mjs"), path.join(repo, "server.mjs"));
-  const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+  const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", QA_HEADED: "" } });
 
   assert.equal(qa("init", "--dir", repo).status, 0);
   const cfgPath = path.join(repo, "qa-assist", "qa.config.json");
@@ -32,6 +32,7 @@ test("init → run → judge → report", { skip: !ready && "k6 or Chrome not in
   const runDir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
   const r = JSON.parse(readFileSync(path.join(runDir, "results.json"), "utf8"));
   const byId = Object.fromEntries(r.flows.map((f) => [f.id, f]));
+  assert.equal(r.run.flags.headed, false); // browser.headed defaults to false
   assert.equal(byId.smoke.status, "passed");
   assert.equal(byId.login.status, "passed");
   assert.equal(byId.settings.status, "failed");

@@ -1,6 +1,6 @@
 {
   "name": "qa-assist",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Scripted browser QA with k6, judged by your coding agent (Claude Code, Codex, Hermes). You write what to test; the agent writes the k6 scripts, runs them, reviews the screenshots and writes the report.",
   "type": "module",
   "bin": {

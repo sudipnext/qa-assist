@@ -7,13 +7,16 @@ import { captureLogs, ensureApp, stopApp } from "./app.mjs";
 import { listFlows, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
 import { scrubDir } from "./scrub.mjs";
-import { c, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, secretValues, stamp, UsageError, which } from "./util.mjs";
+import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, resolveHeaded, secretValues, stamp, UsageError, which } from "./util.mjs";
 
 export const RUN_HELP = `qa-assist run [options]
 
   --only <ids>        comma-separated flow ids
   --tag <tags>        only flows with one of these tags
-  --headed            show the browser (K6_BROWSER_HEADLESS=false)
+  --headed            show the browser for this run
+  --headless          hide the browser for this run
+                      (default: QA_HEADED in the env or .env.qa, else qa.config.json browser.headed;
+                      --load is always headless)
   --skip-start        don't start the app; fail if it isn't up
   --keep-app          leave the app running if qa-assist started it
   --load              run the flows as a load test (no per-step screenshots)
@@ -23,8 +26,9 @@ export const RUN_HELP = `qa-assist run [options]
 Exit: 0 all scripted checks passed, 1 a check failed, 2 usage/config, 3 app not reachable.`;
 
 export async function cmdRun(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", "skip-start": "bool", "keep-app": "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
   if (args.help) return console.log(RUN_HELP), 0;
+  if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
   const qaDir = findQaDir();
   const repoDir = path.dirname(qaDir);
   const config = loadConfig(qaDir);
@@ -43,6 +47,10 @@ export async function cmdRun(argv) {
 
   const envFile = parseEnvFile(path.join(qaDir, ".env.qa"));
   const secrets = secretValues(envFile, config);
+  const mode = args.load ? "load" : "functional";
+  const headed = resolveHeaded({ mode, args, config, envFile });
+  const display = headed ? displayCheck({ env: { ...process.env, ...envFile } }) : null;
+  if (display && !display.ok) console.log(c.yellow(`warning: ${display.message}; ${display.fix}`));
   const sha = git(["rev-parse", "--short", "HEAD"], repoDir);
   const runId = `${stamp()}-${sha ?? "nogit"}${args.load ? "-load" : ""}`;
   const reportsDir = path.join(qaDir, "reports");
@@ -52,7 +60,6 @@ export async function cmdRun(argv) {
   relinkLatest(reportsDir, runId);
 
   const startedAt = new Date();
-  const mode = args.load ? "load" : "functional";
   const run = {
     id: runId,
     startedAt: startedAt.toISOString(),
@@ -65,7 +72,7 @@ export async function cmdRun(argv) {
     tool: PKG.version,
     k6: k6Version(),
     previousRun,
-    flags: { only: args.only ?? null, tag: args.tag ?? null, headed: !!args.headed, load: !!args.load, vus: args.vus ?? null, duration: args.duration ?? null },
+    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, vus: args.vus ?? null, duration: args.duration ?? null },
   };
   console.log(`run dir: ${runDir}`);
   for (const f of flows) if (f.state === "stale" || f.state === "unstamped")
@@ -79,7 +86,7 @@ export async function cmdRun(argv) {
     const browserPath = findBrowser(config);
     for (const f of flows) {
       process.stdout.write(`${c.dim("▶")} ${f.id} … `);
-      const r = await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath });
+      const r = await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display });
       results.push(r);
       const label = { passed: c.green("passed"), failed: c.red("FAILED"), skipped: c.yellow("skipped"), error: c.red("ERROR") }[r.status] ?? r.status;
       console.log(`${label} ${c.dim(`(${(r.ms / 1000).toFixed(1)}s)`)}${r.error ? `  ${c.dim(r.error.split("\n")[0].slice(0, 140))}` : ""}`);
@@ -107,7 +114,7 @@ export async function cmdRun(argv) {
   return out.gate.status === "passed" ? 0 : 1;
 }
 
-async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, browserPath }) {
+async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display }) {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "qa-assist-"));
   const logFile = path.join(tmp, "k6.json.log");
   const k6Args = [
@@ -127,8 +134,9 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
     QA_MODE: mode,
     QA_VIEWPORT_WIDTH: String(config.browser.viewport?.width ?? 1366),
     QA_VIEWPORT_HEIGHT: String(config.browser.viewport?.height ?? 900),
-    K6_BROWSER_HEADLESS: args.headed ? "false" : "true",
+    K6_BROWSER_HEADLESS: headed ? "false" : "true",
   };
+  if (headed && display) Object.assign(env, display.env); // e.g. an auto-detected Xwayland XAUTHORITY
   if (config.maskSelectors.length) env.QA_MASK_SELECTORS = config.maskSelectors.join("||");
   if (mode === "load") {
     env.QA_VUS = String(args.vus ?? config.load.vus);

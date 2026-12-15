@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { listFlows, parseFrontMatter, stampScript } from "../src/flows.mjs";
@@ -8,7 +8,12 @@ import { scrubDir } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
 import { durationMs } from "../src/run.mjs";
 import { extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
-import { parseEnvFile, secretValues } from "../src/util.mjs";
+import { displayCheck, loadConfig, parseEnvFile, resolveHeaded, secretValues } from "../src/util.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), "qa-assist-test-"));
 
@@ -121,4 +126,93 @@ test("discover: page title", () => {
   assert.equal(extractTitle("no title here"), null);
   assert.equal(extractTitle(undefined), null);
   assert.equal(extractTitle(`<title>${"x".repeat(200)}</title>`).length, 80);
+});
+
+test("headed: --headless > --headed > QA_HEADED > browser.headed; load is always headless", () => {
+  const on = { browser: { headed: true } };
+  const off = { browser: { headed: false } };
+  assert.equal(resolveHeaded({ config: off, env: {} }), false);
+  assert.equal(resolveHeaded({ config: on, env: {} }), true);
+  assert.equal(resolveHeaded({ config: {}, env: {} }), false); // no key: headless
+  assert.equal(resolveHeaded({ config: on, env: {}, args: { headless: true } }), false);
+  assert.equal(resolveHeaded({ config: off, env: {}, args: { headed: true } }), true);
+  assert.equal(resolveHeaded({ config: off, env: { QA_HEADED: "1" } }), true);
+  assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "0" } }), false);
+  assert.equal(resolveHeaded({ config: off, env: {}, envFile: { QA_HEADED: "true" } }), true);
+  assert.equal(resolveHeaded({ config: off, env: { QA_HEADED: "0" }, envFile: { QA_HEADED: "1" } }), false); // shell wins
+  assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "" } }), true); // empty: ignored
+  assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "1" }, args: { headed: true }, mode: "load" }), false);
+});
+
+test("config: browser.headed defaults to false, template sets it", () => {
+  const dir = tmp();
+  writeFileSync(path.join(dir, "qa.config.json"), JSON.stringify({ browser: { viewport: { width: 800, height: 600 } } }));
+  assert.equal(loadConfig(dir).browser.headed, false);
+  writeFileSync(path.join(dir, "qa.config.json"), JSON.stringify({ browser: { headed: true } }));
+  assert.equal(loadConfig(dir).browser.headed, true);
+  const tpl = JSON.parse(readFileSync(path.join(here, "..", "templates", "qa-assist", "qa.config.json"), "utf8"));
+  assert.equal(tpl.browser.headed, false);
+});
+
+test("display check: Linux needs DISPLAY; finds the Xwayland auth file", () => {
+  assert.equal(displayCheck({ platform: "darwin", env: {} }).ok, true);
+  const run = tmp();
+  const none = displayCheck({ platform: "linux", env: { XDG_RUNTIME_DIR: run } });
+  assert.equal(none.ok, false);
+  assert.match(none.fix, /DISPLAY=:0/);
+  assert.match(none.fix, /mutter-Xwaylandauth/); // generic hint when no file was found
+  assert.deepEqual(none.env, {});
+
+  const older = path.join(run, ".mutter-Xwaylandauth.AAAAAA");
+  const newer = path.join(run, ".mutter-Xwaylandauth.BBBBBB");
+  writeFileSync(older, "x");
+  writeFileSync(newer, "x");
+  utimesSync(older, new Date(1000), new Date(1000));
+  const noDisplay = displayCheck({ platform: "linux", env: { XDG_RUNTIME_DIR: run } });
+  assert.equal(noDisplay.ok, false);
+  assert.ok(noDisplay.fix.includes(`XAUTHORITY=${newer}`));
+
+  const auto = displayCheck({ platform: "linux", env: { DISPLAY: ":0", XDG_RUNTIME_DIR: run } });
+  assert.equal(auto.ok, true);
+  assert.deepEqual(auto.env, { XAUTHORITY: newer });
+  assert.match(auto.message, /auto-detected/);
+
+  const set = displayCheck({ platform: "linux", env: { DISPLAY: ":0", XAUTHORITY: "/home/me/.Xauthority", XDG_RUNTIME_DIR: run } });
+  assert.equal(set.ok, true);
+  assert.deepEqual(set.env, {}); // never overrides the user's XAUTHORITY
+});
+
+test("cli: run rejects --headed with --headless; doctor warns about a missing display", () => {
+  const repo = tmp();
+  const cli = (args, env = {}) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", ...env } });
+  assert.equal(cli(["init", "--dir", repo]).status, 0);
+  const both = cli(["run", "--headed", "--headless"]);
+  assert.equal(both.status, 2, both.stdout + both.stderr);
+  assert.match(both.stderr, /--headed and --headless/);
+
+  const cfgPath = path.join(repo, "qa-assist", "qa.config.json");
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  cfg.app.baseUrl = "http://127.0.0.1:9"; // nothing listens: fast
+  writeFileSync(cfgPath, JSON.stringify(cfg));
+  const env = { DISPLAY: "", XAUTHORITY: "", QA_HEADED: "", XDG_RUNTIME_DIR: tmp() };
+  assert.match(cli(["doctor"], env).stdout, /browser headless \(qa\.config\.json browser\.headed/);
+  cfg.browser.headed = true;
+  writeFileSync(cfgPath, JSON.stringify(cfg));
+  const out = cli(["doctor"], env).stdout;
+  if (process.platform === "linux") assert.match(out, /headed browser but no DISPLAY.*Fix: set DISPLAY=:0/);
+  else assert.match(out, /browser headed/);
+  assert.match(cli(["doctor"], { ...env, QA_HEADED: "0" }).stdout, /browser headless \(QA_HEADED/);
+});
+
+test("playbook and skill: ask once, no staged checkpoints", () => {
+  const agents = readFileSync(path.join(here, "..", "templates", "qa-assist", "AGENTS.md"), "utf8");
+  const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
+  for (const doc of [agents, skill]) {
+    assert.doesNotMatch(doc, /\*\*Checkpoint/);
+    assert.doesNotMatch(doc, /waiting at a checkpoint|wait for an OK|localhost ports, OK\?/);
+    assert.match(doc, /browser\.headed/);
+    assert.match(doc, /one message|\*\*one\*\* message/i);
+  }
+  assert.match(agents, /Finish every flow/);
+  assert.match(agents, /shall I continue/); // named as forbidden
 });

@@ -21,106 +21,141 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
    themselves; never ask them to paste secrets into the chat.
 2. Scripted checks are facts. Never weaken, delete or skip an assertion to make a run pass, and never give a
    PASS verdict when the gate failed (`qa-assist report` refuses it anyway).
-3. Don't edit `flows/*.md` unless the user asks or approves; they are the spec. If a flow is ambiguous or
-   wrong, say so in the report.
+3. Don't edit `flows/*.md` unless the user asks or approves (approving the drafted set once counts, section
+   B); they are the spec. If a flow is ambiguous or wrong, say so in the report.
 4. Don't commit `reports/` or `.env.qa`. Don't post anywhere or open issues/PRs unless asked.
-5. **Ask first** before you scan local ports (`qa-assist discover`), start or stop any app or container, or
-   point tests at a deployed URL. Never point tests at production. Once agreed, only start or stop the app
-   through `qa.config.json` (`app.start` / `app.stop`); don't touch other containers, databases or the
-   user's dev data.
+5. **Ask only when it's serious.** Everything else: find out from the repo, pick a sensible default, do it,
+   and state what you chose in your next summary. Ask only for:
+   - what **only the user** can do or give: secret values (they copy them into `.env.qa` themselves), a
+     manual sign-in, 2FA or a captcha;
+   - **serious, hard-to-undo** actions: deleting or overwriting real data, testing against production or
+     a shared environment (a staging others use), spending real money on a paid provider the first time.
 
-## 0. "Start QA": the conversation
+   Never point tests at production. Start and stop the app only through `qa.config.json` (`app.start` /
+   `app.stop`); don't touch other containers, databases or the user's dev data.
+6. **Don't check in.** No "shall I continue?", no questions between flows, no re-asking what the user
+   already answered (in this chat, `qa.config.json` or `NOTES.md`). Batch what's left into one message at
+   the start (section 0); the only other checkpoint is one yes for the drafted flow set (section B).
 
-QA is set up together with the user, in stages. Each stage ends at a **checkpoint**: say what you did,
-ask, and wait for their answer before the next stage.
+## 0. "Start QA": one message, then work
 
-1. **Setup** (section A): where the app runs, which env variables the tests need, `qa-assist doctor`.
-2. **Flows** (section B): what to test. The user writes them, or you propose a short list, draft the
-   agreed ones and the user approves them.
-3. **Scripts** (section C): only for approved flows.
-4. **Run + report** (section D).
+When qa-assist isn't set up yet (or the user says "start QA" / "set up QA" on a fresh `qa-assist/`), do the
+groundwork **before** your first reply:
 
-When qa-assist isn't set up yet (or the user says "start QA" / "set up QA" on a fresh `qa-assist/`), your
-**first reply** is short: the stages and only the questions you can't answer from the repo. Look first
-(README, `package.json`, `docker-compose.yml`, `Makefile`, `.env.example`), then ask. For example:
+1. `qa-assist init --link-agents` if `qa-assist/` doesn't exist.
+2. Read the repo: README, `package.json`, `docker-compose.yml`, `Makefile`, `.env.example`, routes and
+   pages. Run `qa-assist discover` (read-only) to see whether the app is already running locally.
+3. Do section A (setup) with your best defaults, and draft the flows (section B) unless the user has some.
+4. `qa-assist doctor`.
 
-> I'll set up QA with you in 4 steps, and check with you after each one:
-> 1. **Setup:** I create `qa-assist/` with `qa.config.json` (how to reach your app), `flows/` (what to
->    test, in plain language), `scripts/` (k6 scripts, written later), `fixtures/`, `reports/`
->    (gitignored) and `.env.qa` (your test env, gitignored).
-> 2. **Flows:** you write them, or I suggest a short list for you to pick from.
-> 3. **Scripts:** once you've approved the flows, I write a k6 script for each.
-> 4. **Run + report:** I run them, look at every screenshot and report back.
->
-> To start: where should I test?
-> a) a deployed URL (e.g. staging): which one, and is it OK to create test data there?
-> b) the app already running on this machine: I can look for apps on your localhost ports, OK?
-> c) I start it: I found `docker compose up -d web` and `npm run dev`. Which one?
+Then send **one** message: what you set up, the drafted flows, and every question that's left, batched,
+each with the default you'll use if they don't answer that point. Always include the browser question.
+For example:
 
-Ask only what you couldn't infer, and skip options that don't apply (no compose file, no c option for it).
-If the user just asked to set it up, run `qa-assist init` right away and ask the questions after.
+> QA is set up in `qa-assist/`. Reply "go" to accept all of this, or tell me what to change:
+> - **App:** the one already running at http://localhost:3000 (`qa-assist discover` found it). If it's
+>   down, I start it with `docker compose up -d web`.
+> - **Flows** (drafted in `qa-assist/flows/`): `smoke` main pages load · `login` sign in and out ·
+>   `create-project` the main journey · `settings` a change persists · `bad-password` shows an error.
+>   One "go" approves the whole set.
+> - **Browser:** headless (faster) or headed (a window you can watch)? Headless unless you say so; I save
+>   it in `qa.config.json` and won't ask again.
+> - **Env:** `login` needs `TEST_EMAIL` and `TEST_PASSWORD`: copy them from your env file into
+>   `qa-assist/.env.qa` (test account only; I never read the values). Without them it's skipped.
+> - **Paid:** `create-project` calls OpenAI with `OPENAI_API_KEY`, a few cents per run. OK to run it?
+
+Leave out every point that doesn't apply. Only the hard rule 5 cases, the browser and the flow set belong
+in this message. After the answer: write `browser.headed` (and anything else they said) into
+`qa.config.json`, then go straight through scripts (C), the run and the report (D) without stopping.
+
+QA already set up but `qa.config.json` has no `browser.headed` (set up before qa-assist 0.3.0)? Ask the
+browser question once, together with anything else left to ask, and save the answer.
 
 ## A. Setup
 
-Do this when `qa.config.json` still has the template defaults or `qa-assist doctor` fails.
+Do this when `qa.config.json` still has the template defaults or `qa-assist doctor` fails. Decide, don't
+ask; report what you picked.
 
-1. **Where to test.** Fill `qa.config.json` from the user's answer:
-   - **Deployed URL** (staging, a preview): `app.baseUrl` = that URL; leave `app.start`, `app.stop` and
-     `app.logs` empty. Confirm it isn't production and whether flows may create data there (sign-ups,
-     orders); if not, keep flows read-only.
-   - **Already running locally:** if the user doesn't know the URL, offer to look, and only with their OK
-     run `qa-assist discover` (read-only: lists localhost ports that answer HTTP with the page title).
-     Show what it found and let the user pick. Set `app.baseUrl`; leave `app.start` empty.
-   - **qa-assist starts it:** name the start options you found in the repo (a docker compose service, a
-     `package.json` dev script, a Makefile target, a Procfile) and let the user pick. Then set
-     `app.start` (run from the repo root, e.g. `npm run dev`, `docker compose up -d web`), `app.stop`
-     only if `start` launches something detached (e.g. `docker compose stop web`), and optionally
-     `app.logs` (e.g. `docker compose logs --no-color --since 30m web`, saved as the run's `app.log`).
+1. **Where to test.** Fill `qa.config.json`, in this order of preference:
+   - **Already running locally:** `qa-assist discover` lists localhost ports that answer HTTP, with the
+     page title and process. Pick the one that is this repo's app. Set `app.baseUrl`; leave `app.start`
+     empty.
+   - **qa-assist starts it:** pick the repo's documented way to run it (README instructions first, then
+     the web service in `docker-compose.yml`, a `package.json` dev script, a Makefile target, a
+     Procfile). Set `app.start` (run from the repo root, e.g. `npm run dev`, `docker compose up -d web`),
+     `app.stop` only if `start` launches something detached (e.g. `docker compose stop web`), and
+     `app.logs` when you can (e.g. `docker compose logs --no-color --since 30m web`, saved as the run's
+     `app.log`).
+   - **Deployed URL** (staging, a preview): only when the user named one or the app can't run locally.
+     Set `app.baseUrl`; leave `app.start`, `app.stop` and `app.logs` empty. Whether it's shared and
+     whether flows may create data there goes into the one opening question; until then, keep flows
+     read-only. Never production.
 
    In every case set `app.healthPath` to a cheap page that answers when the app is ready.
 2. **Env.** Work out the variable **names** the tests need (test login, API keys, feature flags) from
    the app's `.env.example`, README or config code (`process.env.X`, `os.environ`, settings files), not
-   from its real env files. Then tell the user:
-
-   > Create `qa-assist/.env.qa` and copy into it the variables the tests need from your existing env
-   > file, keeping the names your app already uses: `TEST_EMAIL`, `TEST_PASSWORD`, `STRIPE_SECRET_KEY`.
-   > Use test accounts and test keys only. I'll only use that file and never read its values.
-
+   from its real env files. List them in the opening message: the user copies them from their env file
+   into `qa-assist/.env.qa`, keeping the names their app already uses, test accounts and keys only.
    Use the app's own names in flows (`requires`) and scripts (`env.require("TEST_EMAIL")`); don't invent
-   a prefix or rename them. Skip this step if no flow needs secrets.
-3. `qa-assist doctor` until it says **ready** (warnings are fine). **Checkpoint:** tell the user the
-   setup is done and move on to flows.
+   a prefix or rename them. A missing name doesn't block anything: the flows that need it are skipped.
+3. **Browser.** `browser.headed` in `qa.config.json`: `false` (headless, the default) or `true` (a visible
+   window). Set it from the user's answer; never ask again once it's set. Load runs are always headless.
+4. `qa-assist doctor` until it says **ready** (warnings are fine). Fix what you can yourself (base URL,
+   health path, start command); only what only the user can do goes to them.
 
 ## B. Flows
 
 If the user already has flows, or describes one in chat, use theirs. Otherwise:
 
-1. **Propose** 3–6 simple flow ideas, one line each, based on what the app does (its routes, pages, main
-   features). A good first set: a smoke flow that opens the main pages, sign-in, the one journey that
-   must never break, a settings change that persists. Ask which to keep, change or add. **Checkpoint.**
-2. **Draft** the agreed flows: `qa-assist new <id>` (or copy `flows/_template.md`), filled in plain
+1. **Pick** 3–6 simple flows yourself, based on what the app does (its routes, pages, main features). A
+   good first set: a smoke flow that opens the main pages, sign-in, the one journey that must never break,
+   a settings change that persists, one negative case.
+2. **Draft** them right away: `qa-assist new <id>` (or copy `flows/_template.md`), filled in plain
    language: steps, what good looks like, what to watch for, and `requires` with the app's env names.
-3. **Show** the drafts and ask the user to approve them. **Checkpoint:** don't write any script until
-   the user has approved all the flows you drafted (or told you which ones to go ahead with).
+3. **One yes for the set.** List the drafts (one line each) and ask once for approval of the whole set,
+   in the opening message when you can. "Go" / "yes" approves every drafted flow; "yes, but drop X /
+   change Y" means apply that and carry on, without asking again. Never ask flow by flow. Until the set
+   is approved, write no scripts for those drafts.
 
-A single new flow later ("add a QA flow for…"): draft it, show it, wait for an OK, then write its script.
+A single new flow later ("add a QA flow for…"): the request is the approval. Draft it from their words,
+write and run its script, and show the flow in your summary so they can correct it.
 
 ## C. Writing or refreshing scripts
 
 `qa-assist flows` lists every flow with its script state:
 `ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped`.
 
-For each flow that isn't `ok` and that the user has approved (section B):
+For each flow that isn't `ok` and is approved (section B: the user wrote it, asked for it, or approved
+the set):
 1. Read the spec `flows/<id>.md` (including any `## Notes for the agent` section) and `NOTES.md`.
 2. Find selectors in the **app's source code** first: `data-testid`, ARIA roles + accessible names,
    `<label>` text, visible button text, i18n message files. Only open the app in a browser if the source
    can't tell you; that's slower.
 3. Write `scripts/<id>.k6.js` with the runtime API below. One `step()` per user-visible action, each with
    an `expect` that restates the spec's "what good looks like" for that moment. Put real assertions inside
-   the step (`expect(...)`), so the gate catches functional breakage without you.
-4. `qa-assist stamp <id>`, then `qa-assist run --only <id>` (add `--headed` to watch it).
-5. If it fails because of the **script** (wrong selector, timing), fix the script and rerun, at most 3
-   attempts. If it fails because of the **app**, leave it: that's a finding.
+   the step (`expect(...)`), so the gate catches functional breakage without you. If the flow changes a
+   setting or creates data, end with a step that puts it back where the flow allows. A flow that needs a
+   manual sign-in, 2FA or a captcha: `skip()` with that reason rather than asking mid-run.
+4. `qa-assist stamp <id>`, then `qa-assist run --only <id>` (`--headed` / `--headless` override
+   `browser.headed` for one run).
+5. **Every failure: diagnose, then fix or report.** Don't stop at the first red run.
+   - Look at the evidence before deciding anything: the FAILED screenshot (vision), the k6 error, the
+     step's notes, `app.log`. Say what the screen actually shows (toast text, field values, the URL).
+   - Check the script's assumption against the app source: the selector, which element it really matches
+     (e.g. a `hasText: "English"` filter also matches "Auto (English)"; use an exact match), app limits
+     and validation (max files, required fields), what the UI needs before the next action (a choice,
+     a click to reveal a field, a load to finish).
+   - **Script bug** (wrong selector, timing, a missing user action, a wrong assumption about the app):
+     fix the script, `qa-assist stamp <id>`, rerun **only that flow**, and repeat on your own until it
+     passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid flows, change only
+     what the evidence points at, so each rerun counts. Write the cause in `NOTES.md` so later flows
+     don't repeat it.
+   - **Spec mismatch** (the flow asks for something the app doesn't allow by design): don't edit the
+     flow; script the closest faithful check and say so in the PR / report.
+   - **App bug**: leave it failing: that's a finding. Never weaken, skip or delete an assertion to pass.
+   - **Flaky** (passes then fails with no change): rerun once to confirm, then make the wait condition
+     explicit (wait for the element / response, not a sleep).
+   - Never hand off a flow whose last run failed because of the script.
 6. Add durable learnings to `NOTES.md` (stable selectors, slow pages, a modal to dismiss), not run results.
 
 ### Script template
@@ -176,17 +211,34 @@ plus `qa.config.json` `maskSelectors`) are blacked out before every screenshot.
 
 ## D. Running QA ("start QA" once set up, "QA this branch")
 
-1. `qa-assist doctor`. Fix setup problems (section A) or tell the user what only they can do.
-2. `qa-assist flows`; write or refresh every script that isn't `ok` (section C). Write scripts only for
-   flows the user approved; a flow they wrote or edited themselves counts as approved. For any other new
-   or changed flow, ask first. If the user named flows or tags ("QA checkout
-   only"), limit the run with `--only <ids>` / `--tag <tag>`.
-3. `qa-assist run` (it prints `run dir: …` first). Long suites: run it in the background and wait for it
-   to finish rather than polling. Exit codes: `0` all scripted checks passed · `1` a check failed ·
-   `2` usage/config · `3` the app didn't come up (read `app-start.log` in the run dir, report, stop).
-4. If a flow failed because of its script (section C, step 5), fix it, `qa-assist run --only <id>`, and
-   continue with the newest run dir.
-5. **Judge** with `<run>/review.md` as your worksheet. For **every step**:
+Run the whole thing to the end on your own. Don't ask between flows or between steps.
+
+1. `qa-assist doctor`. Fix setup problems yourself (section A). If something only the user can do is
+   missing (a key, a manual sign-in), don't stop: the flows that need it are skipped; say so in the reply.
+2. `qa-assist flows`; write or refresh every script that isn't `ok` (section C), for approved flows only:
+   a flow the user wrote, edited or asked for, or one in the set they approved. If you want to add a new
+   flow they haven't seen, draft it and list it in the report for approval; don't hold the run for it.
+   If the user named flows or tags ("QA checkout only"), limit the run with `--only <ids>` / `--tag <tag>`.
+3. **Browser:** `qa-assist run` uses `browser.headed` from `qa.config.json`. Add `--headed` only when the
+   user asked to watch this run, `--headless` when they asked not to. If `doctor` warns that headed has
+   no display, run with `--headless` and say so in the reply.
+4. `qa-assist run` (it prints `run dir: …` first). It runs every selected flow even when one fails. Long
+   suites: run it in the background and wait for it to finish rather than polling. Exit codes: `0` all
+   scripted checks passed · `1` a check failed · `2` usage/config · `3` the app didn't come up (read
+   `app-start.log` in the run dir; fix the config if that's the cause and rerun, else report and stop).
+5. **Finish every flow.** For each flow that failed or errored, diagnose it (section C, step 5): fix
+   script bugs, `qa-assist stamp <id>`, rerun only that flow (`--only <id>`), up to 5 rounds. Rerun a
+   flow that looks flaky once. Keep going until every selected flow's last run is one of:
+   - **passed**;
+   - **failed because of the app**: a finding, with the screenshot and error as evidence;
+   - **skipped for a stated reason**: a missing key, a manual sign-in or 2FA, a paid flow not approved.
+
+   Then, if you changed any script, run the whole selection once more so one run dir holds every flow's
+   final result, and judge that run.
+6. **Leave things as you found them.** A flow that changes a setting or creates data ends with a step
+   that puts it back where the flow allows (switch the language back, delete the record it made). The CLI
+   stops an app it started and leaves an app that was already running alone.
+7. **Judge** with `<run>/review.md` as your worksheet. For **every step**:
    - open its screenshot with your image-viewing tool (and any extra snaps);
    - compare it with the step's `expect`, the flow's "What good looks like" and "Watch for";
    - also look for what nobody asked about: overlapping or clipped text, broken images, raw keys like
@@ -195,14 +247,16 @@ plus `qa.config.json` `maskSelectors`) are blacked out before every screenshot.
    - read its console errors and failed requests (`results.json` has full details and `text`, the
      page's visible text).
    If you can't view images, judge from `text` and mark the step `not-viewed`. Say so in the summary.
-6. **Triage** every failed step or flow as one category: `product-bug` (the app is wrong; cite the error and
-   the relevant `app.log` lines), `test-bug` (the script's assumption is wrong; fix it if you can, else
-   report), `environment` (port, docker, network, missing key), or `flaky` (passed on rerun; say so).
-7. Write `<run>/judgments.json` (format below) and run `qa-assist report <run dir>` until it prints no
+8. **Triage** every failed step or flow as one category: `product-bug` (the app is wrong; cite the error and
+   the relevant `app.log` lines), `test-bug` (the script's assumption is wrong and you couldn't fix it in
+   5 rounds; say why), `environment` (port, docker, network, missing key), or `flaky` (passed on rerun;
+   say so).
+9. Write `<run>/judgments.json` (format below) and run `qa-assist report <run dir>` until it prints no
    errors. Then fix its warnings: every failed step needs a finding, and every step needs a verdict.
-8. Write `<run>/report.md` (template below): the same content in Markdown, short enough for a PR comment.
-9. Reply to the user with: the verdict, the gate (`x/y` checks passed), the top 3 findings, and the
-   absolute path of `<run>/report.html`. Nothing else.
+10. Write `<run>/report.md` (template below): the same content in Markdown, short enough for a PR comment.
+11. Reply to the user with: the verdict, the gate (`x/y` checks passed), the top 3 findings, flows skipped
+    and why, choices you made on your own that they should know about (one line), and the absolute path
+    of `<run>/report.html`. Nothing else, and no closing question.
 
 Re-judge an existing run (e.g. after the user disputes a finding) by editing its `judgments.json` and
 running `qa-assist report <run dir>`; no need to rerun the flows.

@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isUp } from "./app.mjs";
 import { listFlows, stampScript } from "./flows.mjs";
-import { c, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, SECRET_KEY_RE, UsageError, which } from "./util.mjs";
+import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, resolveHeaded, SECRET_KEY_RE, UsageError, which } from "./util.mjs";
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
 const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.js");
@@ -53,13 +53,14 @@ Creates <repo>/qa-assist/ (config, agent instructions, k6 runtime, flow template
   if (kept.length) console.log(c.dim(`  kept ${kept.length} existing file(s); use --force to overwrite`));
   if (args["link-agents"]) linkAgents(root);
   console.log(`
-Next (or ask your agent: "start QA", and it walks you through these):
+Next (or ask your agent: "start QA": it works these out from the repo and asks you once):
   1. Fill in qa-assist/qa.config.json: where the app runs (baseUrl) and, if qa-assist should start it,
      app.start. App already running locally? \`qa-assist discover\` lists local ports that answer HTTP.
   2. Create qa-assist/.env.qa and copy into it the variables the tests need from your app's env file,
      keeping their names (test accounts and keys only; gitignored).
-  3. Describe what to test in qa-assist/flows/<id>.md (qa-assist new <id>), or let the agent propose flows.
-  4. Ask your agent: "Start QA" (it follows qa-assist/AGENTS.md).
+  3. Headed or headless: browser.headed in qa-assist/qa.config.json (default false: headless).
+  4. Describe what to test in qa-assist/flows/<id>.md (qa-assist new <id>), or let the agent propose flows.
+  5. Ask your agent: "Start QA" (it follows qa-assist/AGENTS.md).
   Check the setup any time with: qa-assist doctor`);
   return 0;
 }
@@ -209,6 +210,13 @@ export async function cmdDoctor(argv) {
   else {
     const keys = Object.entries(env).filter(([, v]) => v !== "").map(([k]) => k);
     ok(`.env.qa sets: ${keys.length ? keys.map((k) => (SECRET_KEY_RE.test(k) ? `${k} (secret)` : k)).join(", ") : "nothing"}`);
+  }
+  const headed = resolveHeaded({ config, envFile: env });
+  const headedFrom = (process.env.QA_HEADED ?? env.QA_HEADED ?? "").trim() ? "QA_HEADED" : "qa.config.json browser.headed";
+  if (!headed) ok(`browser headless (${headedFrom}; \`run --headed\` to watch once)`);
+  else {
+    const d = displayCheck({ env: { ...process.env, ...env } });
+    d.ok ? ok(`browser headed (${headedFrom}): ${d.message}`) : warn(`${d.message}. Fix: ${d.fix}`);
   }
   const ignored = git(["check-ignore", "-q", envPath], qaDir) !== null;
   if (git(["rev-parse", "--is-inside-work-tree"], qaDir) === "true" && !ignored) fail("qa-assist/.env.qa is NOT gitignored");
