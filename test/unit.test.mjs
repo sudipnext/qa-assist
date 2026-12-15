@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { listFlows, parseFrontMatter, stampScript } from "../src/flows.mjs";
+import { afterBlocker, listFlows, orderFlows, parseDuration, parseFrontMatter, stampScript } from "../src/flows.mjs";
+import { restartPlan } from "../src/app.mjs";
 import { scrubDir } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
 import { durationMs } from "../src/run.mjs";
@@ -21,6 +22,8 @@ test("front matter", () => {
   const { meta, body } = parseFrontMatter("---\nid: a\ntags: [x, y]\ntitle: 'Hi'\n---\n## Steps\n");
   assert.deepEqual(meta, { id: "a", tags: ["x", "y"], title: "Hi" });
   assert.equal(body, "## Steps\n");
+  const c = parseFrontMatter("---\nafter: [deck]   # run after deck\ntitle: Fix issue #12\ntimeout: 25m # limit\n---\n").meta;
+  assert.deepEqual(c, { after: ["deck"], title: "Fix issue #12", timeout: "25m" });
 });
 
 test("flow states: missing, unstamped, ok, stale", () => {
@@ -215,4 +218,95 @@ test("playbook and skill: ask once, no staged checkpoints", () => {
   }
   assert.match(agents, /Finish every flow/);
   assert.match(agents, /shall I continue/); // named as forbidden
+});
+
+const fl = (id, after = [], extra = {}) => ({ id, title: id, tags: [], requires: [], after, restart: null, timeout: null, ...extra });
+const ids = (flows) => flows.map((f) => f.id);
+
+test("after: topological run order, ties by id", () => {
+  assert.deepEqual(ids(orderFlows([fl("c"), fl("b"), fl("a")])), ["a", "b", "c"]); // no after: by id
+  // deck waits for model; export waits for deck; z-other and a-smoke are independent.
+  const flows = [fl("export", ["deck"]), fl("z-other"), fl("deck", ["model"]), fl("model"), fl("a-smoke")];
+  assert.deepEqual(ids(orderFlows(flows)), ["a-smoke", "model", "deck", "export", "z-other"]);
+  // Two flows after the same one: both follow it, in id order.
+  assert.deepEqual(ids(orderFlows([fl("y", ["base"]), fl("x", ["base"]), fl("base")])), ["base", "x", "y"]);
+  assert.deepEqual(ids(orderFlows([fl("d", ["b", "c"]), fl("c", ["a"]), fl("b", ["a"]), fl("a")])), ["a", "b", "c", "d"]);
+});
+
+test("after: cycles and unknown ids are clear errors", () => {
+  assert.throws(() => orderFlows([fl("a", ["b"]), fl("b", ["c"]), fl("c", ["a"]), fl("d")]), /cycle through `after`: a → b → c → a/);
+  assert.throws(() => orderFlows([fl("a", ["a"])]), /a: after: lists itself/);
+  assert.throws(() => orderFlows([fl("a", ["nope"]), fl("b", ["gone"])]), (e) => e.message.includes('a: after: unknown flow id "nope"') && e.message.includes('b: after: unknown flow id "gone"'));
+});
+
+test("after: a flow is skipped when an earlier flow it needs failed, errored, was skipped or didn't run", () => {
+  const f = fl("export", ["model", "deck"]);
+  assert.equal(afterBlocker(f, new Map([["model", "passed"], ["deck", "passed"]])), null);
+  assert.equal(afterBlocker(f, new Map([["model", "passed"], ["deck", "failed"]])), "after deck failed");
+  assert.equal(afterBlocker(f, new Map([["model", "error"]])), "after model failed (error)");
+  assert.equal(afterBlocker(f, new Map([["model", "skipped"]])), "after model failed (skipped)");
+  assert.equal(afterBlocker(f, new Map([["model", "not run: missing-script"]])), "after model failed (not run: missing-script)");
+  assert.equal(afterBlocker(f, new Map()), null); // left out by --only / --tag: runs anyway
+});
+
+test("restart: before uses app.restart, else app.stop + app.start, else a clear error", () => {
+  const app = (a) => ({ app: { restart: "", stop: "", start: "", ...a } });
+  const RESTART = "./restart-web.sh";
+  assert.deepEqual(restartPlan(app({ restart: RESTART, stop: "x", start: "y" })), { how: "app.restart", commands: [RESTART] });
+  assert.deepEqual(restartPlan(app({ stop: "./stop.sh", start: "npm run dev" })), { how: "app.stop + app.start", commands: ["./stop.sh", "npm run dev"] });
+  assert.throws(() => restartPlan(app({}), "deck"), /flow deck has `restart: before`, but qa.config.json has no app.restart and no app.stop \+ app.start/);
+  assert.throws(() => restartPlan(app({ start: "npm run dev" }), "deck"), /no app.restart and no app.stop \(/);
+  assert.throws(() => restartPlan(app({ stop: "./stop.sh" }), "deck"), /no app.restart and no app.start \(/);
+  const tpl = loadConfig(path.join(here, "..", "templates", "qa-assist"));
+  assert.equal(tpl.app.restart, ""); // in the template, empty = not used
+});
+
+test("per-flow front matter: timeout, restart, after", () => {
+  assert.equal(parseDuration("90s"), 90_000);
+  assert.equal(parseDuration(" 1.5h "), 5_400_000);
+  assert.equal(parseDuration("500ms"), 500);
+  assert.equal(parseDuration("15 minutes"), null);
+  assert.equal(parseDuration(undefined), null);
+  const qa = tmp();
+  mkdirSync(path.join(qa, "flows"));
+  writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\nafter: [model]\nrestart: before\ntimeout: 25m\n---\nsteps");
+  writeFileSync(path.join(qa, "flows", "model.md"), "---\nid: model\nafter: \n---\nsteps");
+  const [deck, model] = listFlows(qa);
+  assert.deepEqual([deck.after, deck.restart, deck.timeout], [["model"], "before", "25m"]);
+  assert.deepEqual([model.after, model.restart, model.timeout], [[], null, null]); // falls back to flowTimeout
+  assert.deepEqual(ids(orderFlows([deck, model])), ["model", "deck"]);
+  writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\nrestart: after\ntimeout: 25 min\n---\nsteps");
+  assert.throws(() => orderFlows(listFlows(qa)), (e) => /deck: restart: "after"/.test(e.message) && /deck: timeout: "25 min"/.test(e.message));
+});
+
+test("cli: flows lists in run order with after; a cycle exits 2", () => {
+  const repo = tmp();
+  const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+  assert.equal(cli(["init", "--dir", repo]).status, 0);
+  const flows = path.join(repo, "qa-assist", "flows");
+  writeFileSync(path.join(flows, "a-export.md"), "---\nid: a-export\nafter: [b-deck]\ntimeout: 20m\n---\n");
+  writeFileSync(path.join(flows, "b-deck.md"), "---\nid: b-deck\nrestart: before\n---\n");
+  const out = cli(["flows"]);
+  assert.equal(out.status, 0, out.stderr);
+  const lines = out.stdout.split("\n").filter((l) => /^[a-z]/.test(l));
+  assert.deepEqual(lines.map((l) => l.split(/\s+/)[0]), ["b-deck", "a-export"]);
+  assert.match(lines[0], /restart before/);
+  assert.match(lines[1], /after b-deck · timeout 20m/);
+  const json = JSON.parse(cli(["flows", "--json"]).stdout);
+  assert.deepEqual(json.map((f) => [f.id, f.after, f.restart, f.timeout]), [["b-deck", [], "before", null], ["a-export", ["b-deck"], null, "20m"]]);
+  writeFileSync(path.join(flows, "b-deck.md"), "---\nid: b-deck\nafter: [a-export]\n---\n");
+  const cyc = cli(["flows"]);
+  assert.equal(cyc.status, 2);
+  assert.match(cyc.stderr, /cycle through `after`: a-export → b-deck → a-export/);
+});
+
+test("docs: flows are whole journeys; template documents after, restart, timeout", () => {
+  const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
+  const guide = readFileSync(path.join(here, "..", "docs", "GUIDE.md"), "utf8");
+  const tpl = readFileSync(path.join(here, "..", "templates", "qa-assist", "flows", "_template.md"), "utf8");
+  const agents = readFileSync(path.join(here, "..", "templates", "qa-assist", "AGENTS.md"), "utf8");
+  for (const doc of [skill, guide, tpl, agents]) assert.match(doc, /newest X|newest deck/);
+  assert.match(agents, /Review the flow set first/);
+  for (const key of ["after:", "restart: before", "timeout:"]) for (const doc of [guide, tpl]) assert.ok(doc.includes(key), key);
+  assert.equal(parseFrontMatter(tpl).meta.after, undefined); // documented as comments, not set
 });

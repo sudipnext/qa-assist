@@ -88,7 +88,8 @@ export function skip(reason) {
  * k6 options for a flow script. Functional mode: one VU, one iteration. Load mode (runner --load):
  * QA_VUS virtual users for QA_DURATION, with Web Vitals thresholds from QA_LCP_MS etc.
  */
-export function flowOptions({ timeout = "10m", thresholds = {} } = {}) {
+// timeout: the script's own value, else the flow's `timeout:` front matter / qa.config.json flowTimeout.
+export function flowOptions({ timeout = E.QA_FLOW_TIMEOUT || "10m", thresholds = {} } = {}) {
   const browserOpts = { type: "chromium" };
   const base = {
     // The runner reads results from events; k6's own summary is exported for load numbers.

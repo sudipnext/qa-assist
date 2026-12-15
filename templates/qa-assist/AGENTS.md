@@ -107,12 +107,22 @@ ask; report what you picked.
 
 If the user already has flows, or describes one in chat, use theirs. Otherwise:
 
-1. **Pick** 3–6 simple flows yourself, based on what the app does (its routes, pages, main features). A
-   good first set: a smoke flow that opens the main pages, sign-in, the one journey that must never break,
+1. **Pick** 3–6 flows yourself, based on what the app does (its routes, pages, main features). A good
+   first set: a smoke flow that opens the main pages, sign-in, the one journey that must never break,
    a settings change that persists, one negative case.
-2. **Draft** them right away: `qa-assist new <id>` (or copy `flows/_template.md`), filled in plain
+2. **Each flow is one whole user journey, start to finish.** If one flow needs state another creates (a
+   deck, a template, saved settings), or they are steps of the same user task, merge them into **one**
+   flow that does the whole journey. E.g. for a slide app: set up the model → prompt → outline → deck →
+   check its elements → generate an image into a slide → export PDF and PPTX → verify both files. Never
+   write separate flows where a later one looks for "the newest X" an earlier one left behind: that
+   proves nothing about the journey and breaks when run alone or out of order. Split a journey only when
+   it can't fit one time limit (raise `timeout:` first); then chain the parts explicitly with front
+   matter `after: [<id>]` (runs after it; skipped when it didn't pass), and use `restart: before` when
+   a part must prove its state survives an app restart (needs `app.restart`, or `app.stop` +
+   `app.start`).
+3. **Draft** them right away: `qa-assist new <id>` (or copy `flows/_template.md`), filled in plain
    language: steps, what good looks like, what to watch for, and `requires` with the app's env names.
-3. **One yes for the set.** List the drafts (one line each) and ask once for approval of the whole set,
+4. **One yes for the set.** List the drafts (one line each) and ask once for approval of the whole set,
    in the opening message when you can. "Go" / "yes" approves every drafted flow; "yes, but drop X /
    change Y" means apply that and carry on, without asking again. Never ask flow by flow. Until the set
    is approved, write no scripts for those drafts.
@@ -122,8 +132,15 @@ write and run its script, and show the flow in your summary so they can correct 
 
 ## C. Writing or refreshing scripts
 
-`qa-assist flows` lists every flow with its script state:
-`ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped`.
+`qa-assist flows` lists every flow in run order (`after`, ties by id) with its script state:
+`ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped`; plus
+`after`, `restart` and `timeout` when a flow sets them.
+
+**Review the flow set first** when it already exists (the user's flows, or an older set): flows that
+share state or are steps of one user task (one creates what the next looks for, "open the newest X")
+should be one end-to-end flow (section B, step 2). Propose those merges together, in **one** flow-set
+message with your other questions (one yes covers them, as in section B), not flow by flow, and don't
+edit `flows/*.md` before that yes. Until then, script the flows as written.
 
 For each flow that isn't `ok` and is approved (section B: the user wrote it, asked for it, or approved
 the set):
@@ -147,9 +164,9 @@ the set):
      a click to reveal a field, a load to finish).
    - **Script bug** (wrong selector, timing, a missing user action, a wrong assumption about the app):
      fix the script, `qa-assist stamp <id>`, rerun **only that flow**, and repeat on your own until it
-     passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid flows, change only
-     what the evidence points at, so each rerun counts. Write the cause in `NOTES.md` so later flows
-     don't repeat it.
+     passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid
+     flows, change only what the evidence points at, so each rerun counts. Write the cause in
+     `NOTES.md` so later flows don't repeat it.
    - **Spec mismatch** (the flow asks for something the app doesn't allow by design): don't edit the
      flow; script the closest faithful check and say so in the PR / report.
    - **App bug**: leave it failing: that's a finding. Never weaken, skip or delete an assertion to pass.

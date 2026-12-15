@@ -21,11 +21,14 @@ test("init → run → judge → report", { skip: !ready && "k6 or Chrome not in
   assert.equal(qa("init", "--dir", repo).status, 0);
   const cfgPath = path.join(repo, "qa-assist", "qa.config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
-  cfg.app = { ...cfg.app, baseUrl: "http://127.0.0.1:4317", start: "node server.mjs", healthPath: "/healthz", startTimeoutSec: 20 };
+  cfg.app = { ...cfg.app, baseUrl: "http://127.0.0.1:4317", start: "PID_FILE=server.pid node server.mjs", stop: "kill $(cat server.pid)", healthPath: "/healthz", startTimeoutSec: 20 };
   writeFileSync(cfgPath, JSON.stringify(cfg));
   writeFileSync(path.join(repo, "qa-assist", ".env.qa"), "QA_USER=qa@example.test\nQA_PASSWORD=correct-horse-battery\n");
   cpSync(path.join(here, "fixtures", "repo"), path.join(repo, "qa-assist"), { recursive: true });
   assert.equal(qa("stamp", "--all").status, 0);
+  const listed = qa("flows");
+  assert.deepEqual(listed.stdout.trim().split("\n").map((l) => l.split(/\s+/)[0]), ["login", "relogin", "settings", "after-settings", "smoke"]);
+  assert.match(listed.stdout, /relogin .*after login · restart before · timeout 2m/);
 
   const run = qa("run");
   assert.equal(run.status, 1, run.stdout + run.stderr); // settings is meant to fail
@@ -36,6 +39,14 @@ test("init → run → judge → report", { skip: !ready && "k6 or Chrome not in
   assert.equal(byId.smoke.status, "passed");
   assert.equal(byId.login.status, "passed");
   assert.equal(byId.settings.status, "failed");
+  // End-to-end chains: run order follows `after`, a failed dependency skips, restart: before restarts.
+  assert.deepEqual(r.flows.map((f) => f.id), ["login", "relogin", "settings", "after-settings", "smoke"]);
+  assert.equal(byId["after-settings"].status, "skipped");
+  assert.equal(byId["after-settings"].error, "after settings failed");
+  assert.equal(byId.relogin.status, "passed");
+  assert.equal(r.run.restarts.length, 1);
+  assert.equal(r.run.restarts[0].how, "app.stop + app.start");
+  assert.match(readFileSync(path.join(runDir, "summary.md"), "utf8"), /restarted app before relogin \(\d+s\)/);
   assert.equal(byId.login.steps.length, 4);
   for (const f of r.flows) for (const s of f.steps) assert.ok(existsSync(path.join(runDir, s.screenshot)), s.screenshot);
   assert.ok(existsSync(path.join(runDir, "artifacts", "login", "export.csv")));

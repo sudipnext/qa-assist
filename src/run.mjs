@@ -3,8 +3,8 @@ import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, lstatSync, readlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { captureLogs, ensureApp, stopApp } from "./app.mjs";
-import { listFlows, selectFlows } from "./flows.mjs";
+import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
+import { afterBlocker, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
 import { scrubDir } from "./scrub.mjs";
 import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, resolveHeaded, secretValues, stamp, UsageError, which } from "./util.mjs";
@@ -23,6 +23,9 @@ export const RUN_HELP = `qa-assist run [options]
   --vus <n>           load: virtual users (default qa.config.json load.vus)
   --duration <d>      load: e.g. 30s, 2m (default load.duration)
 
+Flows run in \`after\` order (ties by id). A flow whose \`after\` flow didn't pass is skipped;
+\`--only\` runs just the named flows, so name the earlier ones too to run a whole chain.
+
 Exit: 0 all scripted checks passed, 1 a check failed, 2 usage/config, 3 app not reachable.`;
 
 export async function cmdRun(argv) {
@@ -34,7 +37,7 @@ export async function cmdRun(argv) {
   const config = loadConfig(qaDir);
   if (!which("k6")) throw new UsageError("k6 not found on PATH (https://grafana.com/docs/k6/latest/set-up/install-k6/)");
 
-  const allFlows = listFlows(qaDir);
+  const allFlows = orderFlows(listFlows(qaDir));
   const flows = selectFlows(allFlows, { only: args.only, tag: args.tag });
   const notRun = allFlows
     .filter((f) => !flows.includes(f))
@@ -45,6 +48,7 @@ export async function cmdRun(argv) {
     throw new UsageError(missing.length ? `no scripts to run; flows without a script: ${missing.join(", ")} (write qa-assist/scripts/<id>.k6.js)` : "no flows selected");
   }
 
+  for (const f of flows) if (f.restart === "before") restartPlan(config, f.id); // config error: exit 2 before anything runs
   const envFile = parseEnvFile(path.join(qaDir, ".env.qa"));
   const secrets = secretValues(envFile, config);
   const mode = args.load ? "load" : "functional";
@@ -72,6 +76,7 @@ export async function cmdRun(argv) {
     tool: PKG.version,
     k6: k6Version(),
     previousRun,
+    restarts: [],
     flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, vus: args.vus ?? null, duration: args.duration ?? null },
   };
   console.log(`run dir: ${runDir}`);
@@ -84,10 +89,20 @@ export async function cmdRun(argv) {
   try {
     app = await ensureApp(config, qaDir, runDir, { skipStart: args["skip-start"] });
     const browserPath = findBrowser(config);
+    const outcomes = new Map(notRun.map((n) => [n.id, `not run: ${n.reason}`]));
     for (const f of flows) {
+      const blocked = afterBlocker(f, outcomes);
+      if (!blocked && f.restart === "before") {
+        const r = await restartApp(config, qaDir, runDir, app, { flowId: f.id, log: (m) => console.log(c.dim(m)) });
+        app = r.handle;
+        const line = `restarted app before ${f.id} (${Math.round(r.ms / 1000)}s)`;
+        run.restarts.push({ before: f.id, how: r.how, ms: r.ms, line });
+        console.log(c.dim(`${line} with ${r.how}`));
+      }
       process.stdout.write(`${c.dim("▶")} ${f.id} … `);
-      const r = await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display });
+      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, mode, args, browserPath, headed, display });
       results.push(r);
+      outcomes.set(f.id, r.status);
       const label = { passed: c.green("passed"), failed: c.red("FAILED"), skipped: c.yellow("skipped"), error: c.red("ERROR") }[r.status] ?? r.status;
       console.log(`${label} ${c.dim(`(${(r.ms / 1000).toFixed(1)}s)`)}${r.error ? `  ${c.dim(r.error.split("\n")[0].slice(0, 140))}` : ""}`);
     }
@@ -132,6 +147,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
     QA_FLOW_ID: flow.id,
     QA_BASE_URL: config.app.baseUrl,
     QA_MODE: mode,
+    QA_FLOW_TIMEOUT: String(flow.timeout ?? config.flowTimeout),
     QA_VIEWPORT_WIDTH: String(config.browser.viewport?.width ?? 1366),
     QA_VIEWPORT_HEIGHT: String(config.browser.viewport?.height ?? 900),
     K6_BROWSER_HEADLESS: headed ? "false" : "true",
@@ -145,7 +161,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
   if (browserPath && !process.env.K6_BROWSER_EXECUTABLE_PATH) env.K6_BROWSER_EXECUTABLE_PATH = browserPath;
   for (const v of ["K6_CLOUD_TOKEN"]) delete env[v];
 
-  const timeoutMs = durationMs(config.flowTimeout) + 120_000 + (mode === "load" ? durationMs(env.QA_DURATION ?? "1m") : 0);
+  const timeoutMs = durationMs(flow.timeout ?? config.flowTimeout) + 120_000 + (mode === "load" ? durationMs(env.QA_DURATION ?? "1m") : 0);
   const started = Date.now();
   const { code, output, timedOut } = await new Promise((resolve) => {
     const child = spawn("k6", k6Args, { cwd: path.dirname(flow.script), env, stdio: ["ignore", "pipe", "pipe"] });
@@ -260,6 +276,23 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, mode, args, brows
   };
 }
 
+function skippedResult(flow, reason, qaDir) {
+  return {
+    id: flow.id,
+    title: flow.title,
+    tags: flow.tags,
+    spec: flow.spec ? path.relative(qaDir, flow.spec) : null,
+    script: path.relative(qaDir, flow.script),
+    scriptState: flow.state,
+    status: "skipped",
+    error: reason,
+    ms: 0,
+    events: [],
+    artifacts: [],
+    k6: null,
+  };
+}
+
 function loadMetrics(summary) {
   if (!summary?.metrics) return null;
   const pick = (name) => summary.metrics[name] ?? null;
@@ -301,9 +334,7 @@ function readJsonSafe(p) {
 }
 
 export function durationMs(d) {
-  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(String(d).trim());
-  if (!m) return 10 * 60_000;
-  return Number(m[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[m[2]];
+  return parseDuration(d) ?? 10 * 60_000;
 }
 
 function k6Version() {

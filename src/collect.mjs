@@ -152,6 +152,7 @@ function summaryMd(r) {
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
   L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
+  for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
   L.push("");
   L.push("| Flow | Status | Steps | Time | Error |");
   L.push("|---|---|---|---|---|");

@@ -34,6 +34,12 @@ writing scripts for approved flows and fixing their failures yourself (C), and t
 finished before judging: run → fix and rerun script failures → judge every screenshot → triage →
 `judgments.json` → `qa-assist report` → `report.md` → reply (D).
 
+Draft flows as **whole user journeys**, start to finish: when one flow needs state another creates (a
+record, an upload, saved settings) or they are steps of one user task, make them one flow, never
+separate flows where a later one looks for "the newest X". Split only when a journey can't fit one time
+limit, and chain the parts with front matter `after: [<id>]` (plus `restart: before` / `timeout:` when
+needed). Reviewing an existing flow set: propose such merges in the one flow-set message.
+
 Run the CLI with the command in `qa-assist/qa.config.json` → `cli` (default `npx -y github:sudipnext/qa-assist`).
 
 ## Ask only for
