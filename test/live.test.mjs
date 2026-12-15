@@ -58,7 +58,7 @@ async function setup(flows) {
   mkdirSync(path.join(qaDir, "scripts"), { recursive: true });
   for (const [id, { after = [], ...plan }] of Object.entries(flows)) {
     writeFileSync(path.join(qaDir, "flows", `${id}.md`), `---\nid: ${id}\ntitle: ${id}\nafter: [${after.join(", ")}]\n---\n## Steps\n1. x\n`);
-    writeFileSync(path.join(qaDir, "scripts", `${id}.k6.js`), `// FAKE ${JSON.stringify(plan)}\nexport default function () {}\n`);
+    writeFileSync(path.join(qaDir, "scripts", `${id}.k6.js`), `// FAKE ${JSON.stringify(plan)}\nexport default async function () { await step("1. x", async () => {}); }\n`);
   }
   assert.equal((await run(repo, "stamp", "--all")).code, 0);
   const latest = () => {

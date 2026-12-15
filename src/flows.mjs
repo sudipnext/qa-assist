@@ -60,15 +60,138 @@ export function listFlows(qaDir) {
     byId.set(id, entry);
   }
   return [...byId.values()]
-    .map((f) => ({ ...f, state: flowState(f) }))
+    .map((f) => {
+      const { specSteps: steps, problems } = traceFlow(f);
+      return { ...f, specSteps: steps, drift: problems, state: flowState(f, problems) };
+    })
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function flowState(f) {
+function flowState(f, drift = []) {
   if (!f.script) return "missing-script";
   if (!f.spec) return "no-spec";
   if (!f.scriptSpecHash) return "unstamped";
-  return f.scriptSpecHash === f.specHash ? "ok" : "stale";
+  if (f.scriptSpecHash !== f.specHash) return "stale";
+  // Stamped from this spec, but the script's steps no longer line up with it (edited after the stamp).
+  return drift.length ? "drift" : "ok";
+}
+
+// ---------------------------------------------------------------- spec ↔ script step traceability
+//
+// Every numbered step under a spec's `## Steps` is exactly one `step()` in the script, titled with
+// the same number ("3. Generate the deck"), in the spec's order. Helper steps the spec doesn't
+// describe start with "setup:" or "0.". Checked statically, so it works without running k6.
+
+/** The numbered steps under `## Steps` in a flow spec: [{ n, text }]. */
+export function specSteps(text) {
+  const { body } = parseFrontMatter(text);
+  const out = [];
+  let inSteps = false;
+  let fence = false;
+  for (const line of body.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/)) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    if (fence) continue;
+    const h = /^#{1,6}\s+(.*)$/.exec(line);
+    if (h) {
+      inSteps = /^steps\b/i.test(h[1].trim());
+      continue;
+    }
+    const m = inSteps && /^ ?(\d+)[.)]\s+(\S.*?)\s*$/.exec(line);
+    if (m) out.push({ n: Number(m[1]), text: m[2] });
+  }
+  return out;
+}
+
+/**
+ * What a script step title says about the spec: { kind: "spec", n } for "3. …", { kind: "setup" }
+ * for "setup: …" / "0. …", { kind: "other" } for anything else, { kind: "dynamic" } for null.
+ */
+export function stepNumber(title) {
+  if (title == null) return { kind: "dynamic" };
+  const t = String(title).trim();
+  if (/^setup\s*:/i.test(t) || /^0+\.(\s|$)/.test(t)) return { kind: "setup" };
+  const m = /^(\d+)\.(\s|$)/.exec(t);
+  return m ? { kind: "spec", n: Number(m[1]) } : { kind: "other" };
+}
+
+/** Every `step(…)` call in a script, in source order: [{ title (null if not a plain string), line }]. */
+export function scriptSteps(src) {
+  const code = blankComments(src);
+  const out = [];
+  const re = /(?<![\w$.])step\s*\(\s*/g;
+  let m;
+  while ((m = re.exec(code))) {
+    const line = code.slice(0, m.index).split("\n").length;
+    const rest = code.slice(re.lastIndex);
+    const lit = /^"((?:\\.|[^"\\\n])*)"|^'((?:\\.|[^'\\\n])*)'|^`((?:\\.|[^`\\$]|\$(?!\{))*)`/.exec(rest);
+    const raw = lit ? (lit[1] ?? lit[2] ?? lit[3]) : null;
+    out.push({ title: raw == null ? null : raw.replace(/\\(.)/g, "$1"), line });
+  }
+  return out;
+}
+
+/** Replace comments with spaces (keeping line numbers), leaving strings alone. */
+function blankComments(src) {
+  let out = "";
+  let i = 0;
+  let quote = null;
+  while (i < src.length) {
+    const ch = src[i];
+    if (quote) {
+      out += ch;
+      if (ch === "\\") out += src[++i] ?? "";
+      else if (ch === quote || (ch === "\n" && quote !== "`")) quote = null;
+      i++;
+    } else if (ch === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") (out += " "), i++;
+    } else if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      const stop = end === -1 ? src.length : end + 2;
+      out += src.slice(i, stop).replace(/[^\n]/g, " ");
+      i = stop;
+    } else {
+      if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+/** Compare a spec's numbered steps with a script's step() calls; returns problems (empty = traceable). */
+export function checkTrace(spec, script, { specFile = "the spec" } = {}) {
+  const problems = [];
+  if (!spec.length) return [`${specFile} has no numbered steps under \`## Steps\` (1. …, 2. …), so the script can't be checked against it`];
+  const nums = spec.map((s) => s.n);
+  if (nums.some((n, i) => n !== i + 1)) problems.push(`${specFile}: number its steps 1, 2, 3… (found ${nums.join(", ")})`);
+  const specNums = new Set(nums);
+  const seen = new Map(); // n → lines
+  const order = [];
+  for (const s of script) {
+    const k = stepNumber(s.title);
+    if (k.kind === "dynamic") problems.push(`line ${s.line}: step title isn't a plain string, so it can't be traced to the spec; write it out, e.g. step("3. …")`);
+    else if (k.kind === "other") problems.push(`line ${s.line}: step "${s.title}" has no spec step number: start it with the number of the spec step it does ("N. ${s.title}"), or with "setup:" / "0." for a helper step the spec doesn't describe`);
+    else if (k.kind === "spec") {
+      if (!specNums.has(k.n)) problems.push(`line ${s.line}: step "${s.title}": the spec has no step ${k.n}`);
+      if (!seen.has(k.n)) (seen.set(k.n, []), order.push(k.n));
+      seen.get(k.n).push(s.line);
+    }
+  }
+  for (const [n, lines] of seen) if (lines.length > 1) problems.push(`spec step ${n} is scripted ${lines.length} times (lines ${lines.join(", ")}): one step() per spec step; put its sub-checks inside it`);
+  for (const s of spec) if (!seen.has(s.n)) problems.push(`spec step ${s.n} "${s.text}" has no script step: add step("${s.n}. …")`);
+  const inSpec = order.filter((n) => specNums.has(n));
+  const want = nums.filter((n) => seen.has(n));
+  if (inSpec.join() !== want.join()) problems.push(`steps out of order: the script does ${inSpec.join(", ")}; the spec's order is ${want.join(", ")}`);
+  return problems;
+}
+
+/** Spec steps and traceability problems for a listed flow (no problems when spec or script is missing). */
+export function traceFlow(f) {
+  if (!f.spec) return { specSteps: [], problems: [] };
+  const steps = specSteps(readFileSync(f.spec, "utf8"));
+  if (!f.script) return { specSteps: steps, problems: [] };
+  const specFile = `flows/${path.basename(f.spec)}`;
+  return { specSteps: steps, problems: checkTrace(steps, scriptSteps(readFileSync(f.script, "utf8")), { specFile }) };
 }
 
 /** Write/refresh the header line that ties a script to its spec's current hash. */

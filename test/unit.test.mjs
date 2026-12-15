@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterBlocker, listFlows, orderFlows, parseDuration, parseFrontMatter, stampScript } from "../src/flows.mjs";
+import { afterBlocker, checkTrace, listFlows, orderFlows, parseDuration, parseFrontMatter, scriptSteps, specSteps, stampScript } from "../src/flows.mjs";
 import { restartPlan } from "../src/app.mjs";
 import { scrubDir } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
@@ -31,17 +31,17 @@ test("flow states: missing, unstamped, ok, stale", () => {
   const qa = tmp();
   mkdirSync(path.join(qa, "flows"));
   mkdirSync(path.join(qa, "scripts"));
-  writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\nsteps");
-  writeFileSync(path.join(qa, "flows", "b.md"), "---\nid: b\n---\nsteps");
+  writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open");
+  writeFileSync(path.join(qa, "flows", "b.md"), "---\nid: b\n---\n## Steps\n1. open");
   writeFileSync(path.join(qa, "flows", "_template.md"), "ignored");
-  writeFileSync(path.join(qa, "scripts", "a.k6.js"), "export default 1;\n");
+  writeFileSync(path.join(qa, "scripts", "a.k6.js"), 'export default async () => { await step("1. open", async () => {}); };\n');
   let flows = listFlows(qa);
   assert.deepEqual(flows.map((f) => [f.id, f.state]), [["a", "unstamped"], ["b", "missing-script"]]);
   stampScript(flows[0]);
   assert.equal(listFlows(qa)[0].state, "ok");
   stampScript(listFlows(qa)[0]); // idempotent: one header line
   assert.equal(readFileSync(path.join(qa, "scripts", "a.k6.js"), "utf8").match(/qa-assist flow:/g).length, 1);
-  writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\nsteps changed");
+  writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open it");
   assert.equal(listFlows(qa)[0].state, "stale");
 });
 
@@ -345,4 +345,131 @@ test("docs: watch a script while it runs (fail-fast, watch, stop)", () => {
   const help = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" }).stdout;
   assert.match(help, /watch \[run\]/);
   assert.match(help, /stop \[run\]/);
+});
+
+test("spec steps: numbered items under ## Steps only", () => {
+  const spec = `---
+id: deck
+---
+<!-- 1. not a step: a comment -->
+Intro text.
+1. not a step: before ## Steps
+
+## Steps
+1. Open /settings and pick **English** (exact)
+2) Type the prompt
+   1. an indented sub-item is part of step 2
+   - so is a bullet
+\`\`\`
+3. inside a code fence
+\`\`\`
+3. Generate the deck
+
+## What good looks like
+1. not a step either
+`;
+  assert.deepEqual(specSteps(spec), [
+    { n: 1, text: "Open /settings and pick **English** (exact)" },
+    { n: 2, text: "Type the prompt" },
+    { n: 3, text: "Generate the deck" },
+  ]);
+  assert.deepEqual(specSteps("## Steps\n- open\n- click"), []);
+});
+
+test("script steps: literal titles, comments ignored, dynamic titles flagged", () => {
+  const src = `// qa-assist flow: x spec:none
+// Not automatable: "the layout feels calm" (step("9. not code"))
+/* step("8. also a comment") */
+import { step } from "../lib/qa.js";
+await step("1. Open \\"home\\"", async () => { await page.goto("http://x//y"); });
+await step('2. Pick it', fn);
+await step(\`setup: seed\`, fn);
+await step(\`\${n}. dynamic\`, fn);
+await step(name, fn);
+page.step("not ours");
+`;
+  assert.deepEqual(scriptSteps(src), [
+    { title: '1. Open "home"', line: 5 },
+    { title: "2. Pick it", line: 6 },
+    { title: "setup: seed", line: 7 },
+    { title: null, line: 8 },
+    { title: null, line: 9 },
+  ]);
+});
+
+test("trace: missing, extra, out-of-order and duplicate steps; setup steps allowed", () => {
+  const spec = [{ n: 1, text: "Open" }, { n: 2, text: "Pick English" }, { n: 3, text: "Generate" }];
+  const sc = (...titles) => titles.map((title, i) => ({ title, line: i + 1 }));
+  assert.deepEqual(checkTrace(spec, sc("setup: sign in", "0. seed", "1. Open", "2. Pick English", "3. Generate", "setup: switch the language back")), []);
+  const missing = checkTrace(spec, sc("1. Open", "3. Generate"));
+  assert.deepEqual(missing, ['spec step 2 "Pick English" has no script step: add step("2. …")']);
+  const extra = checkTrace(spec, sc("1. Open", "2. Pick", "3. Generate", "4. Export", "check toast"));
+  assert.equal(extra.length, 2);
+  assert.match(extra[0], /line 4: step "4\. Export": the spec has no step 4/);
+  assert.match(extra[1], /line 5: step "check toast" has no spec step number.*"setup:" \/ "0\."/);
+  assert.deepEqual(checkTrace(spec, sc("1. Open", "3. Generate", "2. Pick")), ["steps out of order: the script does 1, 3, 2; the spec's order is 1, 2, 3"]);
+  assert.deepEqual(checkTrace(spec, sc("1. Open", "2. Pick", "2. Pick again", "3. Generate")), ["spec step 2 is scripted 2 times (lines 2, 3): one step() per spec step; put its sub-checks inside it"]);
+  assert.match(checkTrace(spec, [{ title: null, line: 7 }, ...sc("1. a", "2. b", "3. c")])[0], /line 7: step title isn't a plain string/);
+  assert.match(checkTrace([], sc("1. Open"), { specFile: "flows/x.md" })[0], /flows\/x\.md has no numbered steps under `## Steps`/);
+  assert.match(checkTrace([{ n: 1, text: "a" }, { n: 1, text: "b" }], sc("1. a"))[0], /number its steps 1, 2, 3… \(found 1, 1\)/);
+});
+
+test("cli: stamp refuses scripts that don't follow the spec; flows shows drift", () => {
+  const repo = tmp();
+  const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
+  assert.equal(cli(["init", "--dir", repo]).status, 0);
+  const qa = path.join(repo, "qa-assist");
+  writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\n---\n## Steps\n1. Open the editor\n2. Pick English\n3. Generate\n");
+  const script = path.join(qa, "scripts", "deck.k6.js");
+  const body = (...titles) => `import { flow, step } from "../lib/qa.js";\nexport default flow("deck", async () => {\n${titles.map((t) => `  await step(${JSON.stringify(t)}, async () => {});`).join("\n")}\n});\n`;
+  writeFileSync(script, body("1. Open the editor", "3. Generate", "3. Generate again", "check it"));
+  const bad = cli(["stamp", "deck"]);
+  assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /deck: not stamped: scripts\/deck\.k6\.js doesn't follow flows\/deck\.md step by step/);
+  assert.match(bad.stderr, /spec step 2 "Pick English" has no script step/);
+  assert.match(bad.stderr, /spec step 3 is scripted 2 times/);
+  assert.match(bad.stderr, /step "check it" has no spec step number/);
+  assert.ok(!readFileSync(script, "utf8").includes("qa-assist flow:"), "refused stamp wrote a header");
+  assert.match(cli(["flows"]).stdout, /deck\s+unstamped/);
+
+  writeFileSync(script, body("setup: sign in", "1. Open the editor", "2. Pick English", "3. Generate"));
+  assert.equal(cli(["stamp", "deck"]).status, 0);
+  assert.match(cli(["flows"]).stdout, /deck\s+ok/);
+  // Edited after the stamp: the spec didn't change, but the script no longer follows it.
+  const stamped = readFileSync(script, "utf8");
+  writeFileSync(script, stamped.replace('"2. Pick English"', '"pick English"'));
+  const listed = cli(["flows"]).stdout;
+  assert.match(listed, /deck\s+drift/);
+  assert.match(listed, /- line \d+: step "pick English" has no spec step number/);
+  assert.match(listed, /1 flow\(s\) need a script written or refreshed/);
+  const json = JSON.parse(cli(["flows", "--json"]).stdout)[0];
+  assert.equal(json.state, "drift");
+  assert.ok(json.drift.some((p) => p.includes('spec step 2 "Pick English" has no script step')));
+  assert.equal(cli(["stamp", "--all"]).status, 1);
+});
+
+test("judgments: intent review (matches_spec) gates a pass", () => {
+  const dir = tmp();
+  const results = { gate: { status: "passed" }, flows: [
+    { id: "deck", status: "passed", steps: [{ index: 1, name: "1. Open", status: "passed" }, { index: 2, name: "2. Pick English", status: "passed" }] },
+    { id: "other", status: "skipped", steps: [] },
+  ] };
+  const step = (n, matches_spec, spec_reason = "as the spec says") => ({ flow: "deck", step: n, verdict: "ok", matches_spec, spec_reason });
+  const j = (verdict, steps) => validateJudgments({ verdict, summary: "s", steps, findings: [] }, results, dir);
+  assert.deepEqual(j("pass", [step(1, "yes"), step(2, "yes")]), { errors: [], warnings: [] });
+
+  const no = j("pass", [step(1, "yes"), step(2, "no", 'picked "Auto (English)", not English')]);
+  assert.ok(no.errors.some((e) => e.includes('deck #2 doesn\'t match the flow spec (matches_spec: "no")')), no.errors.join("\n"));
+  assert.ok(j("pass-with-issues", [step(1, "yes"), step(2, "no")]).errors.length);
+  assert.deepEqual(j("inconclusive", [step(1, "yes"), step(2, "no")]).errors, []);
+
+  const missing = j("pass", [step(1, "yes"), { flow: "deck", step: 2, verdict: "ok" }]);
+  assert.ok(missing.errors.some((e) => e.includes("passed flow deck: step #2 has no matches_spec")), missing.errors.join("\n"));
+  const missingFail = j("fail", [{ flow: "deck", step: 1, verdict: "ok" }]);
+  assert.deepEqual(missingFail.errors, []);
+  assert.ok(missingFail.warnings.some((w) => w.includes("steps #1, #2 have no matches_spec")));
+
+  const shape = j("fail", [step(1, "maybe"), step(2, "yes", "")]);
+  assert.ok(shape.errors.some((e) => e.includes('steps[0]: matches_spec must be "yes" or "no"')));
+  assert.ok(shape.errors.some((e) => e.includes("steps[1]: matches_spec needs a one-line spec_reason")));
 });

@@ -144,16 +144,17 @@ export function cmdNew(argv) {
 
 export function cmdFlows(argv) {
   const args = parseArgs(argv, { json: "bool", help: "bool" });
-  if (args.help) return console.log("qa-assist flows [--json]\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, no-spec; plus after, restart and timeout when set."), 0;
+  if (args.help) return console.log("qa-assist flows [--json]\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), no-spec; plus after,\nrestart and timeout when set."), 0;
   const qaDir = findQaDir();
   const flows = orderFlows(listFlows(qaDir));
-  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, restart, timeout, state, spec, script }) => ({ id, title, tags, requires, after, restart, timeout, state, spec: spec && path.relative(qaDir, spec), script: script && path.relative(qaDir, script) })), null, 2)), 0;
+  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, restart, timeout, state, drift, spec, script }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, spec: spec && path.relative(qaDir, spec), script: script && path.relative(qaDir, script) })), null, 2)), 0;
   if (!flows.length) return console.log("no flows yet: add qa-assist/flows/<id>.md (qa-assist new <id>)"), 0;
-  const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, "no-spec": c.dim };
+  const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, drift: c.yellow, "no-spec": c.dim };
   const w = Math.max(...flows.map((f) => f.id.length));
   for (const f of flows) {
     const run = [f.after.length && `after ${f.after.join(", ")}`, f.restart && `restart ${f.restart}`, f.timeout && `timeout ${f.timeout}`].filter(Boolean).join(" · ");
     console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${c.dim(f.title)}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}${run ? `  ${run}` : ""}`);
+    if (f.state === "drift") for (const p of f.drift) console.log(c.dim(`${" ".repeat(w)}    - ${p}`));
   }
   const todo = flows.filter((f) => f.state !== "ok" && f.state !== "no-spec");
   if (todo.length) console.log(c.dim(`\n${todo.length} flow(s) need a script written or refreshed; then run \`qa-assist stamp <id>\``));
@@ -162,12 +163,29 @@ export function cmdFlows(argv) {
 
 export function cmdStamp(argv) {
   const args = parseArgs(argv, { all: "bool", help: "bool" });
-  if (args.help || (!args.all && !args._.length)) return console.log("qa-assist stamp <id…> | --all\n\nMark scripts as written from the current version of their flow spec."), args.help ? 0 : 2;
+  if (args.help || (!args.all && !args._.length))
+    return console.log(`qa-assist stamp <id…> | --all
+
+Mark scripts as written from the current version of their flow spec. Refuses (exit 1, listing why) when
+the script doesn't follow the spec's numbered steps: every spec step "N." must be exactly one
+step("N. …") in the script, in the spec's order; helper steps start with "setup:" or "0.".`), args.help ? 0 : 2;
   const qaDir = findQaDir();
   const flows = listFlows(qaDir);
   const pick = args.all ? flows.filter((f) => f.script) : args._.map((id) => flows.find((f) => f.id === id) ?? (() => { throw new UsageError(`unknown flow ${id}`); })());
-  for (const f of pick) console.log(`${c.green("✓")} ${stampScript(f)}`);
-  return 0;
+  let refused = 0;
+  for (const f of pick) {
+    if (f.script && f.drift.length) {
+      refused++;
+      console.error(`${c.red("✗")} ${f.id}: not stamped: scripts/${path.basename(f.script)} doesn't follow flows/${path.basename(f.spec)} step by step`);
+      for (const p of f.drift) console.error(`    - ${p}`);
+      continue;
+    }
+    console.log(`${c.green("✓")} ${stampScript(f)}`);
+  }
+  if (refused)
+    console.error(`\nOne step() per numbered spec step, titled with its number ("3. …") and in the spec's order; sub-checks go
+inside it. Helper steps the spec doesn't describe start with "setup:" or "0.". Fix the script, then stamp again.`);
+  return refused ? 1 : 0;
 }
 
 // ---------------------------------------------------------------- doctor
@@ -241,6 +259,7 @@ export async function cmdDoctor(argv) {
     const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
     if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
     else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}.k6.js)`);
+    else if (f.state === "drift") warn(`flow ${f.id}: script drift (its steps don't match the spec's: \`qa-assist flows\` lists why)`);
     else if (f.state !== "ok") warn(`flow ${f.id}: script ${f.state}`);
     if (missing.length) warn(`flow ${f.id}: needs ${missing.join(", ")} in .env.qa (it will skip)`);
   }
