@@ -53,17 +53,19 @@ Creates <repo>/qa-assist/ (config, agent instructions, k6 runtime, flow template
   if (kept.length) console.log(c.dim(`  kept ${kept.length} existing file(s); use --force to overwrite`));
   if (args["link-agents"]) linkAgents(root);
   console.log(`
-Next:
-  1. Fill in qa-assist/qa.config.json (how to start the app, base URL).
-  2. cp qa-assist/.env.qa.example qa-assist/.env.qa  (test logins/keys; gitignored).
-  3. Describe what to test in qa-assist/flows/<id>.md (copy flows/_template.md).
-  4. Ask your agent: "Start doing QA" (it follows qa-assist/AGENTS.md).
+Next (or ask your agent: "start QA", and it walks you through these):
+  1. Fill in qa-assist/qa.config.json: where the app runs (baseUrl) and, if qa-assist should start it,
+     app.start. App already running locally? \`qa-assist discover\` lists local ports that answer HTTP.
+  2. Create qa-assist/.env.qa and copy into it the variables the tests need from your app's env file,
+     keeping their names (test accounts and keys only; gitignored).
+  3. Describe what to test in qa-assist/flows/<id>.md (qa-assist new <id>), or let the agent propose flows.
+  4. Ask your agent: "Start QA" (it follows qa-assist/AGENTS.md).
   Check the setup any time with: qa-assist doctor`);
   return 0;
 }
 
 function linkAgents(root) {
-  const line = `\n## QA\nFor QA ("start doing QA", "QA this branch"), read and follow \`qa-assist/AGENTS.md\`.\n`;
+  const line = `\n## QA\nFor QA ("start QA", "QA this branch"), read and follow \`qa-assist/AGENTS.md\`.\n`;
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const p = path.join(root, name);
     if (name === "CLAUDE.md" && !existsSync(p)) continue;
@@ -203,7 +205,7 @@ export async function cmdDoctor(argv) {
 
   const envPath = path.join(qaDir, ".env.qa");
   const env = parseEnvFile(envPath);
-  if (!existsSync(envPath)) warn(".env.qa missing (cp qa-assist/.env.qa.example qa-assist/.env.qa) — fine if no flow needs secrets");
+  if (!existsSync(envPath)) warn(".env.qa missing: create qa-assist/.env.qa and copy into it the variables the tests need from your app's env file, keeping their names (fine if no flow needs secrets)");
   else {
     const keys = Object.entries(env).filter(([, v]) => v !== "").map(([k]) => k);
     ok(`.env.qa sets: ${keys.length ? keys.map((k) => (SECRET_KEY_RE.test(k) ? `${k} (secret)` : k)).join(", ") : "nothing"}`);

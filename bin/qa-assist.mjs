@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // qa-assist: scripted browser QA with k6, judged by your coding agent.
 import { cmdDoctor, cmdFlows, cmdInit, cmdInstallSkill, cmdNew, cmdStamp, cmdUpdate, cmdUpgrade } from "../src/commands.mjs";
+import { cmdDiscover } from "../src/discover.mjs";
 import { cmdReport } from "../src/report.mjs";
 import { cmdRun } from "../src/run.mjs";
 import { c, PKG, UsageError } from "../src/util.mjs";
@@ -13,6 +14,7 @@ Usage: qa-assist <command> [options]   (each command takes --help)
   new <id>        new flow spec from the template
   flows           list flows and whether their k6 script is ok / missing / stale
   stamp <id>      mark a script as written from the current flow spec
+  discover        list local ports that answer HTTP (read-only; helps pick app.baseUrl)
   doctor          check k6, browser, config, .env.qa, app, flows
   run             start the app, run the scripts, collect screenshots + evidence
   report [run]    validate judgments.json and rebuild report.html
@@ -21,7 +23,7 @@ Usage: qa-assist <command> [options]   (each command takes --help)
   install-skill   install the agent skill (Claude Code, Codex, Hermes)
 `;
 
-const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, doctor: cmdDoctor, run: cmdRun, report: cmdReport, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
+const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, run: cmdRun, report: cmdReport, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {

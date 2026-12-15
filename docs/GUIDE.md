@@ -23,34 +23,47 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
    This clones the tool to `~/.qa-assist` and links a `qa-assist` command into `~/.local/bin`. That
    command runs with Node ≥ 20, finding nvm installs too, or with Bun. It also installs the agent skill
    into `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills` and `~/.agents/skills`, which teaches the
-   agents what "set up QA" and "start doing QA" mean. Restart your agent afterwards so it picks the skill
+   agents what "start QA" means. Restart your agent afterwards so it picks the skill
    up. Check with `qa-assist --help`.
 
    Prefer npx? Every `qa-assist …` command below also works as `npx -y github:sudipnext/qa-assist …`.
 
 ---
 
-## 2. Once per repo: set it up
+## 2. Once per repo: start QA
 
 1. Open your agent in the repo's root folder.
 2. Say:
 
-   > Set up qa-assist in this repo
+   > Start QA
 
-   The agent:
-   - runs `qa-assist init --link-agents`, which creates `qa-assist/` and adds a
-     one-line pointer to it in your `AGENTS.md` / `CLAUDE.md`;
-   - reads your README, `package.json`, `docker-compose.yml` and Makefile to work out how the app starts.
-     It fills in `qa-assist/qa.config.json`: base URL, start command, health page and where the logs are;
-   - asks you what matters most to test, and drafts 2–4 flows for you to approve (section 3).
-3. **You** create the secrets file. The agent never reads it:
+   The agent replies with the plan and asks only what it can't work out from the repo. You go through four
+   stages together, and it waits for your OK at the end of each:
 
-   ```bash
-   cp qa-assist/.env.qa.example qa-assist/.env.qa
-   ```
+   1. **Setup.** It runs `qa-assist init --link-agents`, which creates `qa-assist/` (`qa.config.json`:
+      how to reach your app; `flows/`: what to test; `scripts/`: k6 scripts, written later; `fixtures/`;
+      `reports/` and `.env.qa`, both gitignored) and adds a one-line pointer to it in your `AGENTS.md` /
+      `CLAUDE.md`. Then it asks **where to test**:
+      - **a deployed URL** (staging, a preview): it sets only the base URL and asks whether it may create
+        test data there;
+      - **an app already running on your machine:** it offers to look for apps on your localhost ports
+        and, only if you agree, runs `qa-assist discover` (read-only: lists local ports that answer HTTP,
+        with their page title) so you can pick yours;
+      - **an app qa-assist starts:** it names the start options it found in the repo (a docker compose
+        service, a dev script, a Makefile target) and you pick one.
 
-   Fill in a **test** account and test keys only, never production credentials. Use any names starting
-   with `QA_`, e.g. `QA_USER`, `QA_PASSWORD`, `QA_STRIPE_TEST_KEY`. The file is gitignored.
+      It never scans ports, starts or stops containers, or points tests at production without asking.
+   2. **Flows.** You write them, or it proposes a short list of simple flow ideas, one line each. You
+      agree on the list, it drafts `flows/*.md`, and you approve them (section 3).
+   3. **Scripts.** Only after you approve the flows, it writes a k6 script for each.
+   4. **Run + report** (section 4).
+3. **You** create the test env file. The agent tells you which variable names the tests need (it finds
+   them in your `.env.example` or config code) and never reads the values:
+
+   > Create `qa-assist/.env.qa` and copy into it the variables the tests need from your existing env file,
+   > keeping the names your app already uses.
+
+   Use a **test** account and test keys only, never production credentials. The file is gitignored.
 4. The agent runs `qa-assist doctor` until it prints **ready**.
 5. Commit `qa-assist/`: flows, scripts, config, `lib/`, `AGENTS.md`, `NOTES.md`. Your team now shares
    the same QA setup, and anyone with the skill can run it.
@@ -59,8 +72,9 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 
 ```bash
 qa-assist init --link-agents
+qa-assist discover                      # optional: which local ports answer HTTP
 $EDITOR qa-assist/qa.config.json        # baseUrl, app.start, app.healthPath
-cp qa-assist/.env.qa.example qa-assist/.env.qa && $EDITOR qa-assist/.env.qa
+$EDITOR qa-assist/.env.qa               # the variables the tests need, copied from your app's env
 qa-assist doctor
 ```
 
@@ -69,7 +83,7 @@ qa-assist doctor
 | Field | Example | Meaning |
 |---|---|---|
 | `app.baseUrl` | `http://localhost:3000` | where the app answers |
-| `app.start` | `npm run dev` / `docker compose up -d web` | run from the repo root when the app isn't already up; leave empty if you always start it yourself |
+| `app.start` | `npm run dev` / `docker compose up -d web` | run from the repo root when the app isn't already up; leave empty if you always start it yourself or test a deployed URL |
 | `app.stop` | `docker compose stop web` | only needed when `start` runs something in the background |
 | `app.healthPath` | `/api/health` | a cheap URL that answers once the app is ready |
 | `app.logs` | `docker compose logs --no-color --since 30m web` | its output is saved as `app.log` in each run, for triage |
@@ -105,12 +119,12 @@ There are two ways to get one:
 id: checkout                       # file name without .md; lowercase-and-dashes
 title: Guest can buy one item      # one line: what this flow proves
 tags: [core, payments]             # for running subsets: "QA only payments"
-requires: [QA_TEST_CARD]           # .env.qa names it needs; without them the flow is skipped, not failed
+requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the flow is skipped, not failed
 ---
 ## Steps
 1. Open the first product on /shop
 2. Add it to the cart and open the cart
-3. Check out as a guest: any name, email qa+guest@example.test, card QA_TEST_CARD
+3. Check out as a guest: any name, email qa+guest@example.test, card STRIPE_TEST_CARD
 4. Place the order
 
 ## What good looks like
@@ -138,8 +152,8 @@ requires: [QA_TEST_CARD]           # .env.qa names it needs; without them the fl
   ("the Save button only appears after scrolling the modal").
 - **Make outcomes concrete.** *"Shows an order number"* beats *"checkout works"*. *"The list has the 3 items
   I added, newest first"* beats *"the list looks right"*. Vague expectations give vague verdicts.
-- **Name data by env variable**, never paste secrets: `sign in with QA_USER / QA_PASSWORD`. List those
-  names in `requires`.
+- **Name data by env variable**, never paste secrets: `sign in with TEST_EMAIL / TEST_PASSWORD`. Use the
+  names from your app's env, and list them in `requires`.
 - **Files to upload** go in `qa-assist/fixtures/`: `upload fixtures/invoice.pdf`.
 - **Use tags** for subsets: `smoke` (fast, every time), `core` (main journeys), `slow` or `paid` (expensive
   ones you run before a release).
@@ -165,7 +179,7 @@ Say any of these to your agent in the repo:
 
 | Say | What runs |
 |---|---|
-| "Start doing QA" / "QA this branch" | every flow |
+| "Start QA" / "QA this branch" | every flow (in a repo without `qa-assist/`, "Start QA" begins with setup) |
 | "QA only checkout" / "QA the payments flows" | `--only checkout` / `--tag payments` |
 | "Quick smoke test" | `--tag smoke` |
 | "QA it and let me watch" | `--headed`: you see the browser |
