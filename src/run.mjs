@@ -66,6 +66,8 @@ export async function cmdRun(argv) {
   const reportsDir = path.join(qaDir, "reports");
   const runDir = path.join(reportsDir, "runs", runId);
   mkdirSync(path.join(runDir, "k6"), { recursive: true });
+  // live.jsonl exists before `latest` points here, so `qa-assist watch latest` never sees a half-made run.
+  const live = new LiveLog(runDir, { runId, secrets, total: flows.length });
   const previousRun = readLatest(reportsDir);
   relinkLatest(reportsDir, runId);
 
@@ -86,7 +88,6 @@ export async function cmdRun(argv) {
     flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, failFast: !!args["fail-fast"], vus: args.vus ?? null, duration: args.duration ?? null },
   };
   console.log(`run dir: ${runDir}`);
-  const live = new LiveLog(runDir, { runId, secrets, total: flows.length });
   const onSignal = (sig) => {
     // k6 runs in its own process group (so `qa-assist stop` can end it with its browser); take it down with us.
     if (currentK6) killTree(currentK6, "SIGTERM");

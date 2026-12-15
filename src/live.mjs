@@ -265,7 +265,16 @@ Exit: 0 the run has finished, 1 it is still running (without --follow) or was in
 export async function cmdWatch(argv) {
   const args = parseArgs(argv, { follow: "bool", interval: "string", help: "bool" });
   if (args.help) return console.log(WATCH_HELP), 0;
-  const runDir = resolveRunDir(args._[0], { marker: LIVE_JSONL });
+  let runDir;
+  // --follow right after starting a run in the background: give the run a moment to create its dir.
+  for (const end = Date.now() + (args.follow ? 30_000 : 0); ; await sleep(250)) {
+    try {
+      runDir = resolveRunDir(args._[0], { marker: LIVE_JSONL });
+      break;
+    } catch (e) {
+      if (Date.now() >= end) throw e;
+    }
+  }
   const jsonl = path.join(runDir, LIVE_JSONL);
   const from = existsSync(jsonl) ? statSync(jsonl).size : 0;
   process.stdout.write(readText(path.join(runDir, LIVE_MD)) ?? `(no live.md in ${runDir})\n`);
