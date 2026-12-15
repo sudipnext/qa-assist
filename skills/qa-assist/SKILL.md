@@ -30,9 +30,26 @@ Look for `qa-assist/qa.config.json` from the repo root.
 
 Read `qa-assist/AGENTS.md` and follow it. It is versioned with the repo and is the source of truth:
 the one opening message (section 0), setup (A), drafting flows for a single approval of the set (B),
-writing scripts for approved flows and fixing their failures yourself (C), and the full QA run, every flow
-finished before judging: run → fix and rerun script failures → judge every screenshot → triage →
-`judgments.json` → `qa-assist report` → `report.md` → reply (D).
+building scripts for approved flows and fixing their failures yourself (C), and running QA on the frozen
+scripts: one run → judge every screenshot → triage → `judgments.json` → `qa-assist report` →
+`report.md` → reply (D).
+
+## Build scripts, then run QA
+
+Two separate phases:
+
+- **Build scripts** (section C). All the script work happens here: read the app, write, run the flow
+  alone (`qa-assist run --only <id> --fail-fast`), watch, fix, `qa-assist stamp <id>`, rerun.
+- **Running QA** (section D): the scripts are frozen. First `qa-assist flows` must show every selected
+  flow `ok`; any `missing-script`, `stale` or `drift` → build those first (C), then come back.
+  `qa-assist run` refuses a QA run otherwise (`--allow-unbuilt` skips them as `script not built`).
+  Then **one** run: no `--fail-fast`, no script edits, no reruns to get a pass. After it: screenshot
+  review, triage, intent review and the report. Judging adds findings; it never changes a result.
+  A failure that is the script's fault (the app changed, a selector out of date) is triaged `test-bug`
+  and listed as **needs rebuild** in the report. Rebuilding is a separate C pass, followed by a new run.
+  `results.json` records the script hashes and `frozen`; `qa-assist report` warns "scripts changed
+  during the run" when a script or flow file changed mid-run. The run prints the wall-clock time per
+  flow and in total.
 
 Draft flows as **whole user journeys**, start to finish: when one flow needs state another creates (a
 record, an upload, saved settings) or they are steps of one user task, make them one flow, never
@@ -68,12 +85,13 @@ the user action, where it happens (page and element), and the observable result 
 has the table) and confirm the journey is the one the user described: the right page, the right data,
 the right result. Record `matches_spec: "yes"` or `"no"` with a one-line `spec_reason` for every step in
 `judgments.json`. A "no" (wrong item, a skipped choice, a check that passed on the wrong element) is a
-script bug: fix it, stamp, rerun the flow. `qa-assist report` refuses a pass with any "no", or with a
+script bug: triage it `test-bug` and list the flow as "needs rebuild" (rebuild it in a separate pass,
+then run QA again). `qa-assist report` refuses a pass with any "no", or with a
 passed flow whose steps have no `matches_spec`.
 
-## Watch a script while it runs
+## Watch a script while you build it
 
-While a script is new or being fixed, don't wait for the run to end:
+While a script is new or being fixed (building it, never during a QA run), don't wait for the run to end:
 
 1. Run the flow in the background: `qa-assist run --only <id> --fail-fast`.
 2. Follow it: `qa-assist watch latest --follow` prints each step as it ends, with its screenshot path
@@ -83,7 +101,7 @@ While a script is new or being fixed, don't wait for the run to end:
 4. When a step is wrong because of the script (wrong element, wrong page, a required choice not made,
    waiting on the wrong thing): `qa-assist stop latest`, fix the script, `qa-assist stamp <id>`, rerun
    that flow.
-5. Once the script behaves, do one full run without `--fail-fast` for the record.
+5. Once the script behaves, run that flow once more without `--fail-fast` to confirm it.
 
 Paid flows: watch them closely, so a broken script doesn't spend credits on later steps.
 

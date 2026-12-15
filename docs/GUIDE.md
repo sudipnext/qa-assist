@@ -220,30 +220,44 @@ Headed or headless by default comes from `browser.headed` in `qa.config.json` (a
 your desktop's display: `qa-assist doctor` warns if `DISPLAY` isn't set; on GNOME/Wayland it also finds
 `/run/user/<uid>/.mutter-Xwaylandauth.*` and uses it as `XAUTHORITY` when that's unset.
 
-What happens (the agent does all of it without checking in):
+Building the scripts and running QA are **two separate phases**. All the agent's work on scripts
+(read the app, write, watch, fix, stamp, rerun) happens when scripts are built. A QA run only runs the
+saved scripts and reports what they found, so later runs are fast and their results can't be "fixed"
+mid-run.
+
+**Build scripts** (the first time, and whenever a flow changed or a script broke):
 
 1. `qa-assist flows` finds flows with no script, whose flow changed since the script was written
    (`stale`), or whose script no longer follows the flow's numbered steps (`drift`). The agent writes or
    refreshes those scripts (see *Scripts follow your flow* below).
-2. `qa-assist run` starts the app if needed and runs every script in Chrome (headless unless you chose
-   headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
-   screenshot, URL, visible text, console errors and failed requests for every step, and prints a line
-   per step as it ends.
-3. The agent finishes every flow: when a script fails because of the script (a wrong selector, timing),
-   it looks at the screenshot and the app's source, fixes the script and reruns that flow, up to 5
-   times. While a script is new or being fixed, it watches the run live instead of waiting for the end
-   (see *Watching a run* below). It reruns a flaky one once. It stops when every flow has passed, failed because of the app (a
-   finding, with evidence), or been skipped for a stated reason (a missing key, a manual sign-in). Flows
-   that change a setting put it back at the end.
-4. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
+2. It runs each new script on its own (`qa-assist run --only <id> --fail-fast`), watching it live (see
+   *Watching a run* below). When the script is wrong (a selector, timing, a missed choice) it looks at
+   the screenshot and the app's source, fixes the script, stamps it and reruns that flow, up to 5 times.
+   A failure that is the app's stays a failure: that's a finding for the QA run, not something to fix.
+
+**Running QA** (the scripts are frozen):
+
+1. `qa-assist flows` must show every selected flow `ok`. If any isn't, the agent builds those first
+   (above) and comes back. `qa-assist run` refuses to start a QA run otherwise (`--allow-unbuilt` runs
+   the rest and skips those as `script not built`).
+2. `qa-assist run` starts the app if needed and runs every script once in Chrome (headless unless you
+   chose headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
+   screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
+   step as it ends, and ends with the wall-clock time per flow and in total. No `--fail-fast`, no script
+   edits and no reruns to get a pass: if a script or flow file changes during the run, the run is marked
+   not frozen and the report warns "scripts changed during the run". Flows that change a setting put it
+   back at the end.
+3. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
    even if you didn't ask about it: overlapping text, broken images, `undefined`, error toasts.
    For a flow that passed it also does an **intent review**: it walks the step screenshots in order
    beside your numbered steps and confirms the journey is the one you described (the right page, the
-   right data, the right result). If it isn't (the wrong item, a choice skipped, a check that passed on
-   the wrong element), that's a script bug: it fixes the script and reruns the flow.
-5. It sorts each failure into: product bug · test bug · environment · flaky.
-6. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
-   verdict, the top findings, what it skipped and why, and the path to the report.
+   right data, the right result). Judging adds findings; it never changes a result.
+4. It sorts each failure into: product bug · test bug · environment · flaky. A failure that is the
+   script's fault (the app changed, a selector is out of date), or a passed flow that wasn't the journey
+   you described, is a **test bug** listed as **needs rebuild**. Rebuilding is a separate build pass,
+   followed by a new run.
+5. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
+   verdict, the top findings, what it skipped and why, what needs a rebuild, and the path to the report.
 
 ### Scripts follow your flow
 
@@ -285,13 +299,14 @@ A run reports each step as it happens, so a wrong script can be stopped and fixe
   them too). A stopped run's gate is `stopped`, and its report can't be judged a pass.
 - `run --fail-fast` ends a flow at its first failed step, even a `soft` one.
 
-How the agent uses it while writing or fixing a script: it runs the flow in the background with
-`qa-assist run --only <id> --fail-fast`, follows it with `qa-assist watch latest --follow`, and looks at
-each new step screenshot as it appears, comparing it with what the step expects. When a step goes wrong
-because of the script (wrong element, wrong page, a required choice not made, waiting on the wrong
-thing), it runs `qa-assist stop latest`, fixes the script, stamps it and reruns that flow. Once the
-script behaves, it does one full run without `--fail-fast` for the record. Flows that spend money on a
-paid provider get watched closely, so a broken script doesn't spend credits on later steps.
+How the agent uses it while building a script (never during a QA run): it runs the flow in the
+background with `qa-assist run --only <id> --fail-fast`, follows it with `qa-assist watch latest --follow`,
+and looks at each new step screenshot as it appears, comparing it with what the step expects. When a
+step goes wrong because of the script (wrong element, wrong page, a required choice not made, waiting
+on the wrong thing), it runs `qa-assist stop latest`, fixes the script, stamps it and reruns that flow.
+Once the script behaves, it runs that flow once more without `--fail-fast` to confirm it. Flows that
+spend money on a paid provider get watched closely, so a broken script doesn't spend credits on later
+steps.
 
 ---
 
@@ -317,10 +332,13 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 
 ## 6. Day to day
 
-- **UI changed and a script broke?** The agent classifies it as a test bug, fixes the script and reruns
-  that flow. You don't touch scripts.
-- **Requirements changed?** Edit the flow `.md`. Its script shows as `stale` and gets rewritten on the
+- **UI changed and a script broke?** In the QA run the agent triages it as a test bug and lists the
+  flow as *needs rebuild*. Then it rebuilds that script (a separate build pass) and runs QA again. You
+  don't touch scripts.
+- **Requirements changed?** Edit the flow `.md`. Its script shows as `stale` and gets rebuilt before the
   next QA run.
+- **How long does a run take?** `run`, `summary.md` and `report.html` show the wall-clock time per flow
+  and in total (`results.json` → `run.timing`).
 - **The agent learns things** about your app (slow pages, a tour popup to dismiss) and writes them in
   `qa-assist/NOTES.md`. Commit that file too.
 - **New qa-assist version:** `qa-assist upgrade` updates the tool, then `qa-assist update` in a repo
@@ -336,6 +354,8 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 | a flow is **skipped** | its `requires` names aren't set in `.env.qa`; `qa-assist doctor` lists what's missing |
 | "no Chrome/Chromium found" | install Chrome, or set `browser.executablePath` in `qa.config.json` |
 | a script is `stale` | the flow changed; ask the agent to refresh it (or `qa-assist stamp <id>` if the script is still right) |
+| `run` refuses: "scripts not built for …" | a QA run only runs built scripts. Ask the agent to build the listed flows first, or run with `--allow-unbuilt` to skip them. `--only <one id>` runs a single flow whatever its state |
+| the report warns "scripts changed during the run" | a script or flow file changed while it ran, so the results may not come from the saved scripts; run QA again |
 | a script is `drift`, or `stamp` refuses | the script's steps don't match the flow's numbered steps; `qa-assist flows` lists why. One `step("N. …")` per numbered step, in order; helper steps start with `setup:` or `0.` |
 | a secret shows in a screenshot | add its field to `maskSelectors`, or put `data-qa-mask` on the element in your app |
 | headed run fails with "Missing X server or $DISPLAY" | set `DISPLAY` (e.g. `:0`) in your shell or `.env.qa`; on GNOME/Wayland also `XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*` (qa-assist finds it when unset). Or set `browser.headed: false` |

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0
+
+Building the scripts and running QA are two separate phases. All the agent's script work (read the app,
+write, watch, fix, stamp, rerun) happens when scripts are built; a QA run just runs the saved scripts
+and reports, so later runs are fast and their results can't be "fixed" mid-run.
+
+- `qa-assist run` refuses to start a QA run (no `--only`, or `--only` with several ids) while a selected
+  flow isn't `ok` (missing-script, stale, unstamped, drift, no-spec), listing them (exit 2).
+  `--allow-unbuilt` runs the rest and skips those flows as `script not built`. `--only <one id>` still
+  runs that flow whatever its state, for building a script.
+- `results.json` → `run.scripts` records the hash of every selected script and flow spec, checked again
+  when the run ends. `run.frozen` is `true` when every flow was built and none of those files changed
+  during the run; otherwise `run.changedDuringRun` / `run.unbuilt` say why, and `run`, `summary.md`,
+  `report.html` and `qa-assist report` warn ("scripts changed during the run").
+- Timing: `run.timing` (total, app start, restarts, each flow) and a wall-clock line at the end of
+  `run`, in `summary.md` and in `report.html`.
+- Playbook, skill, guide and README: section C is "Build scripts" (watch, `--fail-fast`, fix and rerun
+  live there). Section D, "Running QA", runs frozen scripts: `qa-assist flows` all `ok` first, one run,
+  no `--fail-fast`, no script edits, no reruns to get a pass. A failure that is the script's fault, or a
+  passed flow that isn't the spec's journey (intent review "no"), is triaged `test-bug` and listed as
+  "needs rebuild"; rebuilding is a separate section C pass followed by a new run.
+
 ## 0.4.0
 
 Flows are whole journeys, you can watch a run as it happens, and scripts have to follow the flow spec.
