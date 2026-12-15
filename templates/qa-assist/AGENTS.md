@@ -153,8 +153,19 @@ the set):
    the step (`expect(...)`), so the gate catches functional breakage without you. If the flow changes a
    setting or creates data, end with a step that puts it back where the flow allows. A flow that needs a
    manual sign-in, 2FA or a captcha: `skip()` with that reason rather than asking mid-run.
-4. `qa-assist stamp <id>`, then `qa-assist run --only <id>` (`--headed` / `--headless` override
-   `browser.headed` for one run).
+4. `qa-assist stamp <id>`, then run it **and watch it** (`--headed` / `--headless` override
+   `browser.headed` for one run):
+   - start `qa-assist run --only <id> --fail-fast` in the background, then `qa-assist watch latest
+     --follow`: it prints each step as it ends, with its screenshot path (`<run>/live.md` has the current
+     flow, step, last failure and newest screenshot);
+   - open each new step screenshot with your image tool as it appears and compare the screen with what
+     the step expects;
+   - when a step is wrong because of the script (wrong element, wrong page, a required choice not made,
+     waiting on the wrong thing), run `qa-assist stop latest` right away (the flow is recorded as
+     stopped, not failed), then fix it as in step 5;
+   - once the script behaves, do one full run without `--fail-fast` for the record.
+
+   Paid flows: watch them closely, so a broken script doesn't spend credits on later steps.
 5. **Every failure: diagnose, then fix or report.** Don't stop at the first red run.
    - Look at the evidence before deciding anything: the FAILED screenshot (vision), the k6 error, the
      step's notes, `app.log`. Say what the screen actually shows (toast text, field values, the URL).
@@ -163,7 +174,8 @@ the set):
      and validation (max files, required fields), what the UI needs before the next action (a choice,
      a click to reveal a field, a load to finish).
    - **Script bug** (wrong selector, timing, a missing user action, a wrong assumption about the app):
-     fix the script, `qa-assist stamp <id>`, rerun **only that flow**, and repeat on your own until it
+     fix the script, `qa-assist stamp <id>`, rerun **only that flow** (`--fail-fast`, watched as in
+     step 4), and repeat on your own until it
      passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid
      flows, change only what the evidence points at, so each rerun counts. Write the cause in
      `NOTES.md` so later flows don't repeat it.
@@ -209,7 +221,7 @@ Runtime API (`lib/qa.js`, k6 browser underneath; the page API is close to Playwr
 |---|---|
 | `flowOptions({ timeout })` | `export const options`; handles functional vs `--load` mode |
 | `flow(title, async ({ page, context, env, api }) => …)` | `export default`; one fresh browser context |
-| `step(name, fn, { expect, screenshot, soft })` | runs `fn`, then a masked full-page screenshot + URL, title, visible text, console errors, failed requests. A throw fails the step and stops the flow (`soft: true` continues). `screenshot: "viewport"` or `false` |
+| `step(name, fn, { expect, screenshot, soft })` | runs `fn`, then a masked screenshot written the moment the step ends (`screens/<flow>/NN-<step>.jpg`, `NN-<step>-FAILED.jpg` when it failed; the viewport, as a JPEG) + URL, title, visible text, console errors, failed requests. A throw fails the step and stops the flow (`soft: true` continues, except with `run --fail-fast`). `screenshot: "full"` (the whole page) or `false` |
 | `expect(locator).toBeVisible / toBeHidden / toHaveText / toContainText / toHaveValue / toHaveCount(n, { atLeast }) / toBeEnabled / toBeDisabled / not.*` | polling assertions (default 10 s, `{ timeout }`) |
 | `expect(page).toHaveURL(re) / toHaveTitle(re) / not.toHaveURL(re)` | |
 | `expect(value).toBe / toEqual / toBeTruthy / toContain / toMatch / toBeGreaterThan…` | plain values |
@@ -239,19 +251,23 @@ Run the whole thing to the end on your own. Don't ask between flows or between s
 3. **Browser:** `qa-assist run` uses `browser.headed` from `qa.config.json`. Add `--headed` only when the
    user asked to watch this run, `--headless` when they asked not to. If `doctor` warns that headed has
    no display, run with `--headless` and say so in the reply.
-4. `qa-assist run` (it prints `run dir: …` first). It runs every selected flow even when one fails. Long
-   suites: run it in the background and wait for it to finish rather than polling. Exit codes: `0` all
-   scripted checks passed · `1` a check failed · `2` usage/config · `3` the app didn't come up (read
-   `app-start.log` in the run dir; fix the config if that's the cause and rerun, else report and stop).
+4. `qa-assist run` (it prints `run dir: …` first, then one line per finished step). It runs every
+   selected flow even when one fails. Long suites: run it in the background; `qa-assist watch latest`
+   shows where it is (exit 0 finished, 1 still running), and `qa-assist watch latest --follow` prints
+   each step until the run ends. Exit codes: `0` all scripted checks passed · `1` a check failed or a
+   flow was stopped · `2` usage/config · `3` the app didn't come up (read `app-start.log` in the run
+   dir; fix the config if that's the cause and rerun, else report and stop).
 5. **Finish every flow.** For each flow that failed or errored, diagnose it (section C, step 5): fix
-   script bugs, `qa-assist stamp <id>`, rerun only that flow (`--only <id>`), up to 5 rounds. Rerun a
+   script bugs, `qa-assist stamp <id>`, rerun only that flow (`--only <id> --fail-fast`, watched and
+   stopped early as in section C, step 4), up to 5 rounds. Rerun a
    flow that looks flaky once. Keep going until every selected flow's last run is one of:
    - **passed**;
    - **failed because of the app**: a finding, with the screenshot and error as evidence;
    - **skipped for a stated reason**: a missing key, a manual sign-in or 2FA, a paid flow not approved.
 
-   Then, if you changed any script, run the whole selection once more so one run dir holds every flow's
-   final result, and judge that run.
+   A flow you stopped is never a final result: rerun it. Then, if you changed any script, run the whole
+   selection once more without `--fail-fast` so one run dir holds every flow's final result, and judge
+   that run.
 6. **Leave things as you found them.** A flow that changes a setting or creates data ends with a step
    that puts it back where the flow allows (switch the language back, delete the record it made). The CLI
    stops an app it started and leaves an app that was already running alone.
@@ -299,7 +315,7 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
       "title": "Pay button stays disabled after a valid card",
       "flow": "checkout",
       "step": 4,
-      "evidence": ["screens/checkout/04-pay-FAILED.png"],
+      "evidence": ["screens/checkout/04-pay-FAILED.jpg"],
       "detail": "Assertion: expected Pay to be enabled after 10 s. Console: Cannot read properties of undefined (reading 'zip'). POST /api/cart/validate → 422."
     }
   ]

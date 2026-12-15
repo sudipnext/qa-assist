@@ -128,8 +128,9 @@ export default flow("User signs in", async ({ page }) => {
 });
 ```
 
-Every `step()` records a full-page screenshot with password and key fields blacked out. It also records
-the URL, title, visible text, console errors, failed requests and timing. The full helper reference is in
+Every `step()` saves a screenshot as soon as it ends (the viewport as a JPEG, `NN-<step>.jpg` or
+`NN-<step>-FAILED.jpg`; `screenshot: "full"` for the whole page), with password and key fields blacked
+out. It also records the URL, title, visible text, console errors, failed requests and timing. The full helper reference is in
 [`templates/qa-assist/AGENTS.md`](templates/qa-assist/AGENTS.md).
 
 ## CLI
@@ -142,14 +143,16 @@ the URL, title, visible text, console errors, failed requests and timing. The fu
 | `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow |
 | `qa-assist discover [--json] [--ports 3000,8080]` | read-only: local ports that answer HTTP, with status, page title and server header |
 | `qa-assist doctor` | k6, browser, config, `.env.qa` key names (never values), app, flows |
-| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), collect evidence |
+| `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--fail-fast] [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), print one line per finished step, collect evidence. `--fail-fast` ends a flow at its first failed step, soft steps included |
 | `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
+| `qa-assist watch [run-dir\|latest] [--follow]` | what a run is doing now (`live.md`); `--follow` prints each step as it ends, with its screenshot path, until the run ends. Exit 0 finished, 1 still running |
+| `qa-assist stop [run-dir\|latest] [--all]` | stop the running flow and its browser; it's recorded as `stopped` (not failed) and the flows `after` it are skipped. `--all` also skips the flows not started yet |
 | `qa-assist report [run-dir]` | validate the agent's `judgments.json`, rebuild `report.html` |
 | `qa-assist update` | refresh the files qa-assist owns in this repo |
 | `qa-assist upgrade` | update the installed tool (`git pull` in `~/.qa-assist`) |
 | `qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
 
-`run` exit codes: `0` all scripted checks passed · `1` a check failed · `2` usage/config · `3` the app didn't come up.
+`run` exit codes: `0` all scripted checks passed · `1` a check failed or a flow was stopped · `2` usage/config · `3` the app didn't come up.
 
 **Headed or headless.** `browser.headed` in `qa.config.json` (default `false`) sets it for every run; the
 agent asks once when it sets QA up and saves your answer. `run --headed` / `--headless` override it for one
@@ -173,6 +176,13 @@ timeout: 25m           # this flow's time limit; default qa.config.json flowTime
 that's empty, `app.stop` then `app.start`; it waits for `app.healthPath` and records `restarted app before
 <id> (Ns)` in the run summary.
 
+**Watching a run.** While a flow runs, `run` prints a line per finished step (`  ✓ 03 open settings 2.1s`
+/ `  ✗ 05 save 3.0s  <error>`) and keeps `<run>/live.md` (flow, step, elapsed, last failure, newest
+screenshot) and `<run>/live.jsonl` (every event as it happens) current. The agent runs a script it's
+still fixing in the background with `--fail-fast`, follows it with `qa-assist watch latest --follow`, looks
+at each step screenshot as it appears and, when the script is wrong, runs `qa-assist stop latest`, fixes
+it and reruns that flow, instead of waiting for the whole run (or a paid flow) to finish.
+
 ## A run dir
 
 `qa-assist/reports/runs/<date>-<sha>/` (`reports/latest` points at the newest):
@@ -182,6 +192,7 @@ that's empty, `app.stop` then `app.start`; it waits for `app.healthPath` and rec
 | `report.html` | the visual report: verdict, findings, screenshot strip per flow (click to enlarge), failed requests |
 | `review.md` | the agent's judging worksheet, one entry per step |
 | `results.json` | every fact the CLI recorded |
+| `live.md`, `live.jsonl` | the run as it happens: current state, and every event (step start/end, notes, failures) |
 | `summary.md` | short overview, including what's new or fixed since the last run |
 | `judgments.json`, `report.md` | written by the agent |
 | `screens/`, `artifacts/`, `k6/`, `app.log` | evidence |

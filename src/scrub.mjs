@@ -22,25 +22,34 @@ function* walk(dir) {
   }
 }
 
+/** Redact secret values and token shapes in one string. Returns { text, redactions }. */
+export function scrubText(input, secrets = []) {
+  let text = String(input);
+  let redactions = 0;
+  for (const s of secrets) {
+    if (!s || !text.includes(s)) continue;
+    const parts = text.split(s);
+    redactions += parts.length - 1;
+    text = parts.join("[REDACTED]");
+  }
+  for (const re of PATTERNS) {
+    text = text.replace(re, (m, prefix) => {
+      redactions++;
+      return typeof prefix === "string" && prefix.startsWith("Bearer") ? `${prefix}[REDACTED]` : "[REDACTED]";
+    });
+  }
+  return { text, redactions };
+}
+
 /** Returns { files, redactions }. */
 export function scrubDir(dir, secrets) {
   let files = 0;
   let redactions = 0;
   for (const file of walk(dir)) {
     const before = readFileSync(file, "utf8");
-    let text = before;
-    for (const s of secrets) {
-      if (!text.includes(s)) continue;
-      const parts = text.split(s);
-      redactions += parts.length - 1;
-      text = parts.join("[REDACTED]");
-    }
-    for (const re of PATTERNS) {
-      text = text.replace(re, (m, prefix) => {
-        redactions++;
-        return typeof prefix === "string" && prefix.startsWith("Bearer") ? `${prefix}[REDACTED]` : "[REDACTED]";
-      });
-    }
+    const out = scrubText(before, secrets);
+    const text = out.text;
+    redactions += out.redactions;
     if (text !== before) {
       writeFileSync(file, text);
       files++;

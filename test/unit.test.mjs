@@ -8,6 +8,7 @@ import { restartPlan } from "../src/app.mjs";
 import { scrubDir } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
 import { durationMs } from "../src/run.mjs";
+import { lineTail, qaEventFromLogLine, stepLine } from "../src/live.mjs";
 import { extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
 import { displayCheck, loadConfig, parseEnvFile, resolveHeaded, secretValues } from "../src/util.mjs";
 import { spawnSync } from "node:child_process";
@@ -246,6 +247,7 @@ test("after: a flow is skipped when an earlier flow it needs failed, errored, wa
   assert.equal(afterBlocker(f, new Map([["model", "error"]])), "after model failed (error)");
   assert.equal(afterBlocker(f, new Map([["model", "skipped"]])), "after model failed (skipped)");
   assert.equal(afterBlocker(f, new Map([["model", "not run: missing-script"]])), "after model failed (not run: missing-script)");
+  assert.equal(afterBlocker(f, new Map([["model", "stopped"]])), "after model was stopped");
   assert.equal(afterBlocker(f, new Map()), null); // left out by --only / --tag: runs anyway
 });
 
@@ -309,4 +311,38 @@ test("docs: flows are whole journeys; template documents after, restart, timeout
   assert.match(agents, /Review the flow set first/);
   for (const key of ["after:", "restart: before", "timeout:"]) for (const doc of [guide, tpl]) assert.ok(doc.includes(key), key);
   assert.equal(parseFrontMatter(tpl).meta.after, undefined); // documented as comments, not set
+});
+
+test("judgments: a stopped run can't pass", () => {
+  const results = { gate: { status: "stopped" }, flows: [{ id: "f", status: "stopped", steps: [] }] };
+  const j = validateJudgments({ verdict: "pass", summary: "ok", steps: [], findings: [] }, results, tmp());
+  assert.ok(j.errors.some((e) => e.includes("stopped")));
+  assert.deepEqual(validateJudgments({ verdict: "inconclusive", summary: "Stopped.", steps: [], findings: [] }, results, tmp()).errors, []);
+});
+
+test("live: tail returns whole lines only; QA_EVENT parsing; step lines", () => {
+  const f = path.join(tmp(), "k6.json.log");
+  const tail = lineTail(f);
+  assert.deepEqual(tail.poll(), []); // file not there yet
+  writeFileSync(f, '{"msg":"a"}\n{"msg":"QA_EV');
+  assert.deepEqual(tail.poll(), ['{"msg":"a"}']);
+  writeFileSync(f, '{"msg":"a"}\n{"msg":"QA_EVENT {\\"type\\":\\"note\\"}"}\n{"msg":"tail"}');
+  const lines = tail.poll();
+  assert.deepEqual(lines.map(qaEventFromLogLine), [{ type: "note" }]);
+  assert.deepEqual(tail.flush(), ['{"msg":"tail"}']);
+  assert.equal(qaEventFromLogLine('{"msg":"hello"}'), null);
+  assert.equal(qaEventFromLogLine("not json"), null);
+  assert.equal(stepLine({ index: 3, name: "open settings", status: "passed", ms: 2100 }, { color: false }), "  ✓ 03 open settings 2.1s");
+  assert.equal(stepLine({ index: 5, name: "save", status: "failed", ms: 1000, error: "no button\nstack" }, { color: false }), "  ✗ 05 save 1.0s  no button");
+});
+
+test("docs: watch a script while it runs (fail-fast, watch, stop)", () => {
+  const root = path.join(here, "..");
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const s of ["--fail-fast", "qa-assist watch latest", "--follow", "qa-assist stop latest"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
+  }
+  const help = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" }).stdout;
+  assert.match(help, /watch \[run\]/);
+  assert.match(help, /stop \[run\]/);
 });

@@ -223,10 +223,12 @@ What happens (the agent does all of it without checking in):
    agent writes or refreshes those scripts.
 2. `qa-assist run` starts the app if needed and runs every script in Chrome (headless unless you chose
    headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
-   screenshot, URL, visible text, console errors and failed requests for every step.
+   screenshot, URL, visible text, console errors and failed requests for every step, and prints a line
+   per step as it ends.
 3. The agent finishes every flow: when a script fails because of the script (a wrong selector, timing),
    it looks at the screenshot and the app's source, fixes the script and reruns that flow, up to 5
-   times. It reruns a flaky one once. It stops when every flow has passed, failed because of the app (a
+   times. While a script is new or being fixed, it watches the run live instead of waiting for the end
+   (see *Watching a run* below). It reruns a flaky one once. It stops when every flow has passed, failed because of the app (a
    finding, with evidence), or been skipped for a stated reason (a missing key, a manual sign-in). Flows
    that change a setting put it back at the end.
 4. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
@@ -234,6 +236,31 @@ What happens (the agent does all of it without checking in):
 5. It sorts each failure into: product bug · test bug · environment · flaky.
 6. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
    verdict, the top findings, what it skipped and why, and the path to the report.
+
+### Watching a run
+
+A run reports each step as it happens, so a wrong script can be stopped and fixed early:
+
+- `run` prints `  ✓ 03 open settings 2.1s` or `  ✗ 05 save 3.0s  <error>` per finished step.
+- `<run>/live.md` shows the current flow and step, elapsed time, the last failure and the newest
+  screenshot; `<run>/live.jsonl` gets every event (step start and end, notes, failures) as it happens.
+  Secrets are redacted there like everywhere else in the run dir.
+- Each step's screenshot is written the moment the step ends: `screens/<flow>/NN-<step>.jpg`, or
+  `NN-<step>-FAILED.jpg` (the viewport, as a JPEG, to keep it fast; `screenshot: "full"` for the whole page).
+- `qa-assist watch latest` prints `live.md` (exit 0 finished, 1 still running); `--follow` keeps printing
+  each step with its screenshot path until the run ends.
+- `qa-assist stop latest` stops the running flow and its browser. The flow is recorded as **stopped**,
+  not failed; flows that come `after` it are skipped, and the rest of the run carries on (`--all` skips
+  them too). A stopped run's gate is `stopped`, and its report can't be judged a pass.
+- `run --fail-fast` ends a flow at its first failed step, even a `soft` one.
+
+How the agent uses it while writing or fixing a script: it runs the flow in the background with
+`qa-assist run --only <id> --fail-fast`, follows it with `qa-assist watch latest --follow`, and looks at
+each new step screenshot as it appears, comparing it with what the step expects. When a step goes wrong
+because of the script (wrong element, wrong page, a required choice not made, waiting on the wrong
+thing), it runs `qa-assist stop latest`, fixes the script, stamps it and reruns that flow. Once the
+script behaves, it does one full run without `--fail-fast` for the record. Flows that spend money on a
+paid provider get watched closely, so a broken script doesn't spend credits on later steps.
 
 ---
 

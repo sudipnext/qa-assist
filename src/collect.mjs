@@ -9,12 +9,16 @@ import { buildReport } from "./report.mjs";
 
 export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreRequests = [] }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
+  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error");
+  const stopped = outFlows.filter((f) => f.status === "stopped").length;
   const gate = {
-    status: appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") ? "failed" : "passed",
+    // stopped: no check failed, but a flow was cut short by `qa-assist stop`, so nothing is proven.
+    status: failed ? "failed" : stopped ? "stopped" : "passed",
     total: outFlows.length,
     passed: outFlows.filter((f) => f.status === "passed").length,
     failed: outFlows.filter((f) => f.status === "failed" || f.status === "error").length,
     skipped: outFlows.filter((f) => f.status === "skipped").length,
+    stopped,
     appFailed: !!appFailed,
   };
   const prev = run.previousRun ? readJson(path.join(runDir, "..", run.previousRun, "results.json")) : null;
@@ -151,7 +155,7 @@ function summaryMd(r) {
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
-  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
+  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${gate.stopped ? `, ${gate.stopped} stopped` : ""}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
   L.push("");
   L.push("| Flow | Status | Steps | Time | Error |");
