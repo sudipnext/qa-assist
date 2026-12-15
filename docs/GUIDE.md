@@ -37,26 +37,29 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 
    > Start QA
 
-   The agent replies with the plan and asks only what it can't work out from the repo. You go through four
-   stages together, and it waits for your OK at the end of each:
+   The agent works out what it can from the repo and asks you **once**. Before its first reply it:
 
-   1. **Setup.** It runs `qa-assist init --link-agents`, which creates `qa-assist/` (`qa.config.json`:
-      how to reach your app; `flows/`: what to test; `scripts/`: k6 scripts, written later; `fixtures/`;
-      `reports/` and `.env.qa`, both gitignored) and adds a one-line pointer to it in your `AGENTS.md` /
-      `CLAUDE.md`. Then it asks **where to test**:
-      - **a deployed URL** (staging, a preview): it sets only the base URL and asks whether it may create
-        test data there;
-      - **an app already running on your machine:** it offers to look for apps on your localhost ports
-        and, only if you agree, runs `qa-assist discover` (read-only: lists local ports that answer HTTP,
-        with their page title) so you can pick yours;
-      - **an app qa-assist starts:** it names the start options it found in the repo (a docker compose
-        service, a dev script, a Makefile target) and you pick one.
+   - runs `qa-assist init --link-agents`, which creates `qa-assist/` (`qa.config.json`: how to reach
+     your app; `flows/`: what to test; `scripts/`: k6 scripts, written later; `fixtures/`; `reports/` and
+     `.env.qa`, both gitignored) and adds a one-line pointer to it in your `AGENTS.md` / `CLAUDE.md`;
+   - finds **where to test**: an app already running on your machine (`qa-assist discover`, read-only,
+     lists local ports that answer HTTP with their page title), else the start command your repo
+     documents (a docker compose service, a dev script, a Makefile target), which `qa-assist run` then
+     uses. A deployed URL only if you name one;
+   - drafts a short set of flows (section 3), unless you already have some.
 
-      It never scans ports, starts or stops containers, or points tests at production without asking.
-   2. **Flows.** You write them, or it proposes a short list of simple flow ideas, one line each. You
-      agree on the list, it drafts `flows/*.md`, and you approve them (section 3).
-   3. **Scripts.** Only after you approve the flows, it writes a k6 script for each.
-   4. **Run + report** (section 4).
+   Then it sends **one** message with what it set up, the drafted flows and only the questions that need
+   you:
+
+   - **Headed or headless browser?** Headless (faster) unless you say otherwise. It saves the answer as
+     `browser.headed` in `qa.config.json` and never asks again.
+   - The env variable **names** to copy into `.env.qa` (step 3 below).
+   - Anything serious: testing a shared or deployed environment (may it create data there?), a flow
+     that spends money on a paid provider.
+
+   Reply "go", or say what to change. That one answer also approves the whole flow set. From there it
+   writes the scripts, runs every flow, fixes its own script failures and reports, without checking in.
+   It never tests production.
 3. **You** create the test env file. The agent tells you which variable names the tests need (it finds
    them in your `.env.example` or config code) and never reads the values:
 
@@ -64,7 +67,7 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
    > keeping the names your app already uses.
 
    Use a **test** account and test keys only, never production credentials. The file is gitignored.
-4. The agent runs `qa-assist doctor` until it prints **ready**.
+4. The agent runs `qa-assist doctor` until it prints **ready**, fixing what it can itself.
 5. Commit `qa-assist/`: flows, scripts, config, `lib/`, `AGENTS.md`, `NOTES.md`. Your team now shares
    the same QA setup, and anyone with the skill can run it.
 
@@ -87,6 +90,7 @@ qa-assist doctor
 | `app.stop` | `docker compose stop web` | only needed when `start` runs something in the background |
 | `app.healthPath` | `/api/health` | a cheap URL that answers once the app is ready |
 | `app.logs` | `docker compose logs --no-color --since 30m web` | its output is saved as `app.log` in each run, for triage |
+| `browser.headed` | `false` | `true` shows the browser window on every functional run; `run --headed` / `--headless` override it once. Load runs are always headless |
 | `maskSelectors` | `["#api-key-field"]` | extra fields to black out in screenshots (password and key-like inputs are masked already) |
 | `ignoreRequests` | `["/favicon.ico", "analytics"]` | failed requests to leave out of the evidence |
 | `flowTimeout` | `10m` | maximum time for one flow |
@@ -110,7 +114,8 @@ There are two ways to get one:
 
   > Add a QA flow: a guest can buy one item with the test card and sees an order number
 
-  The agent drafts the file and shows it to you before writing the script.
+  The agent drafts the file, writes and runs its script, and shows you the flow in its summary so you
+  can correct it. Asking for the flow is the approval; it doesn't stop to check with you first.
 
 ### The format
 
@@ -182,22 +187,32 @@ Say any of these to your agent in the repo:
 | "Start QA" / "QA this branch" | every flow (in a repo without `qa-assist/`, "Start QA" begins with setup) |
 | "QA only checkout" / "QA the payments flows" | `--only checkout` / `--tag payments` |
 | "Quick smoke test" | `--tag smoke` |
-| "QA it and let me watch" | `--headed`: you see the browser |
+| "QA it and let me watch" | `--headed` for this run: you see the browser |
+| "QA it without the window" | `--headless` for this run |
 | "Load test the smoke flows with 20 users for 2 minutes" | `--load --tag smoke --vus 20 --duration 2m` |
 
-What happens:
+Headed or headless by default comes from `browser.headed` in `qa.config.json` (asked once at setup).
+`QA_HEADED=1` / `QA_HEADED=0` in your shell or `.env.qa` overrides it too. On Linux a headed browser needs
+your desktop's display: `qa-assist doctor` warns if `DISPLAY` isn't set; on GNOME/Wayland it also finds
+`/run/user/<uid>/.mutter-Xwaylandauth.*` and uses it as `XAUTHORITY` when that's unset.
+
+What happens (the agent does all of it without checking in):
 
 1. `qa-assist flows` finds flows with no script, or whose flow changed since the script was written. The
    agent writes or refreshes those scripts.
-2. `qa-assist run` starts the app if needed and runs every script in headless Chrome, which takes
-   seconds per flow. It records a screenshot, URL, visible text, console errors and failed requests for
-   every step.
-3. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
+2. `qa-assist run` starts the app if needed and runs every script in Chrome (headless unless you chose
+   headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
+   screenshot, URL, visible text, console errors and failed requests for every step.
+3. The agent finishes every flow: when a script fails because of the script (a wrong selector, timing),
+   it looks at the screenshot and the app's source, fixes the script and reruns that flow, up to 5
+   times. It reruns a flaky one once. It stops when every flow has passed, failed because of the app (a
+   finding, with evidence), or been skipped for a stated reason (a missing key, a manual sign-in). Flows
+   that change a setting put it back at the end.
+4. The agent opens **every screenshot**, compares it with your flow, and notes anything visibly wrong
    even if you didn't ask about it: overlapping text, broken images, `undefined`, error toasts.
-4. It sorts each failure into: product bug · test bug (it fixes the script and reruns) · environment ·
-   flaky.
-5. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
-   verdict, the top findings and the path to the report.
+5. It sorts each failure into: product bug · test bug · environment · flaky.
+6. It writes `judgments.json`, builds `report.html`, writes a short `report.md`, and replies with the
+   verdict, the top findings, what it skipped and why, and the path to the report.
 
 ---
 
@@ -242,3 +257,4 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 | "no Chrome/Chromium found" | install Chrome, or set `browser.executablePath` in `qa.config.json` |
 | a script is `stale` | the flow changed; ask the agent to refresh it (or `qa-assist stamp <id>` if the script is still right) |
 | a secret shows in a screenshot | add its field to `maskSelectors`, or put `data-qa-mask` on the element in your app |
+| headed run fails with "Missing X server or $DISPLAY" | set `DISPLAY` (e.g. `:0`) in your shell or `.env.qa`; on GNOME/Wayland also `XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*` (qa-assist finds it when unset). Or set `browser.headed: false` |

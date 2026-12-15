@@ -8,44 +8,52 @@ description: "Browser QA for any web app with k6 scripts that you write and judg
 The repo's QA lives in `qa-assist/`. People write **what** to test in `qa-assist/flows/*.md`; you write the
 k6 scripts, run them with the `qa-assist` CLI, judge the screenshots and write the report.
 
+Work it out yourself and ask the user as little as possible: discover from the repo, pick a sensible
+default, act, and say what you chose in your next summary.
+
 ## 1. Is it set up?
 
 Look for `qa-assist/qa.config.json` from the repo root.
 
-- **Not there:** set QA up with the user, in stages, waiting at a checkpoint after each:
-  1. setup (`qa-assist/` with `qa.config.json`, `flows/`, `scripts/`, `fixtures/`, `reports/` and
-     `.env.qa`, both gitignored), 2. flows (the user writes them, or you propose a short list),
-  3. k6 scripts, only for approved flows, 4. run + report.
-  If they said "start QA" or similar, your first reply is short: these stages, then only the questions
-  you can't answer from the repo. First of all, where to test: (a) a deployed URL such as staging (is
-  creating test data there OK?), (b) an app already running locally ("I can look for apps on your
-  localhost ports, OK?"), or (c) you start it (name the start options you found: compose service, dev
-  script, Makefile target). Run `init` once they agree; right away if they explicitly asked to set QA up.
-  After `init`, `qa-assist/AGENTS.md` section 0 has the full conversation.
-
-  `init`: run `qa-assist init --link-agents` from the repo root. If `qa-assist` isn't on PATH, use
-  `npx -y github:sudipnext/qa-assist init --link-agents` instead. `init` records the right command prefix
-  in `qa-assist/qa.config.json` → `cli`. `--link-agents` adds a one-line pointer in the repo's
-  `AGENTS.md` / `CLAUDE.md` so future sessions find the playbook; skip it if the user doesn't want those
-  files touched.
+- **Not there:** run `qa-assist init --link-agents` from the repo root right away. If `qa-assist` isn't on
+  PATH, use `npx -y github:sudipnext/qa-assist init --link-agents`. `init` records the right command
+  prefix in `qa-assist/qa.config.json` → `cli`; `--link-agents` adds a one-line pointer in the repo's
+  `AGENTS.md` / `CLAUDE.md` so future sessions find the playbook. Then follow `qa-assist/AGENTS.md`
+  section 0: read the repo, run `qa-assist discover` (read-only) to find a running app, fill the config,
+  draft the flows, run `qa-assist doctor`, and only then send the user **one** message with what you set
+  up, the drafted flows and every question left, batched: headed or headless browser (default headless,
+  saved as `browser.headed` in `qa.config.json`), the env names they must copy into `.env.qa`, and
+  anything serious (a shared or deployed environment, paid providers). One "go" approves it all.
 - **There**: go straight to step 2.
 
 ## 2. Follow the playbook
 
 Read `qa-assist/AGENTS.md` and follow it. It is versioned with the repo and is the source of truth:
-the staged conversation and checkpoints (section 0), setup (A), proposing and drafting flows for the
-user's approval (B), writing scripts for approved flows (C), and the full QA run:
-run → judge every screenshot → triage → `judgments.json` → `qa-assist report` → `report.md` → reply (D).
+the one opening message (section 0), setup (A), drafting flows for a single approval of the set (B),
+writing scripts for approved flows and fixing their failures yourself (C), and the full QA run, every flow
+finished before judging: run → fix and rerun script failures → judge every screenshot → triage →
+`judgments.json` → `qa-assist report` → `report.md` → reply (D).
 
 Run the CLI with the command in `qa-assist/qa.config.json` → `cli` (default `npx -y github:sudipnext/qa-assist`).
+
+## Ask only for
+
+- What only the user can do or give: secret values (they copy them into `qa-assist/.env.qa` themselves,
+  never into the chat), a manual sign-in or 2FA.
+- Serious, hard-to-undo actions: deleting or overwriting real data, testing against production or a
+  shared environment, spending real money on a paid provider the first time.
+
+Batch these into the one opening message. No "shall I continue?", no questions between flows, no asking
+again what was already answered (in the chat, `qa.config.json` or `NOTES.md`).
 
 ## Never
 
 - Read, print or paste `qa-assist/.env.qa` values (key names only, via `qa-assist doctor`), or the values
   in the app's own env files. The user copies the variables the tests need into `.env.qa`, keeping the
   app's names.
-- Scan ports (`qa-assist discover`), start or stop apps or containers, or test a deployed URL without
-  the user's OK. Never test against production.
+- Test against production, or start, stop or change anything other than the app through `qa.config.json`
+  (`app.start` / `app.stop`).
 - Weaken or delete an assertion to make a run pass, or call a run PASS when scripted checks failed.
-- Write scripts for flows the user hasn't approved, edit `qa-assist/flows/*.md` without the user's OK,
-  commit `qa-assist/reports/`, or post results anywhere unless asked.
+- Write scripts for flows the user hasn't approved (they wrote it, asked for it, or approved the drafted
+  set), edit `qa-assist/flows/*.md` without that approval, commit `qa-assist/reports/`, or post results
+  anywhere unless asked.

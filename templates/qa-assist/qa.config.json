@@ -14,7 +14,8 @@
       "width": 1366,
       "height": 900
     },
-    "executablePath": ""
+    "executablePath": "",
+    "headed": false
   },
   "maskSelectors": [],
   "ignoreRequests": [
