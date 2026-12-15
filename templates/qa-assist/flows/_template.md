@@ -14,11 +14,14 @@ requires: []
      not failed.
      One flow = one whole user journey, start to finish: if this flow needs something another flow
      creates (a record, an upload, saved settings), put both in one flow instead of looking for "the
-     newest X". Split only when it can't fit one time limit, and then chain the parts with `after`. -->
+     newest X". Split only when it can't fit one time limit, and then chain the parts with `after`.
+     Number the steps, one user action each: step 3 here is step("3. …") in the script and step 3 in
+     the report. Name every choice a user makes (a language, a template, a provider) so the script
+     makes exactly that one. -->
 
 ## Steps
 1. Open /some/page
-2. Do the thing a user does (click, type, upload fixtures/<file>)
+2. Do the thing a user does (click, type, pick "the exact option", upload fixtures/<file>)
 3. ...
 4. Check the result where the user would (the list, the exported file, after a reload)
 

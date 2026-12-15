@@ -118,7 +118,7 @@ import { flow, flowOptions, step, expect, env } from "../lib/qa.js";
 export const options = flowOptions({ timeout: "2m" });
 
 export default flow("User signs in", async ({ page }) => {
-  await step("sign in", async () => {
+  await step("1. Sign in with TEST_EMAIL / TEST_PASSWORD", async () => {   // ← step 1 of the flow
     await page.goto(env.url("/login"));
     await page.getByLabel("Email").fill(env.require("TEST_EMAIL"));
     await page.getByLabel("Password").fill(env.require("TEST_PASSWORD"));
@@ -133,21 +133,30 @@ Every `step()` saves a screenshot as soon as it ends (the viewport as a JPEG, `N
 out. It also records the URL, title, visible text, console errors, failed requests and timing. The full helper reference is in
 [`templates/qa-assist/AGENTS.md`](templates/qa-assist/AGENTS.md).
 
+**Scripts follow the flow.** Each numbered flow step is exactly one `step()` titled with the same number
+(`"3. …"`), in the same order; helper steps the flow doesn't describe start with `setup:` or `0.`.
+`qa-assist stamp` refuses a script with missing, duplicated, out-of-order or extra steps, and
+`qa-assist flows` shows `drift` when a stamped script stops lining up. The agent writes the script from
+the flow's intent (the user action, where it happens, the visible result that proves it), drives the UI
+the way the flow says, makes every choice explicitly and asserts it. After a pass it walks the step
+screenshots beside the flow's steps (`summary.md` and `review.md` list them side by side) and records
+`matches_spec: yes/no` per step; `qa-assist report` refuses a Pass with any `no`.
+
 ## CLI
 
 | Command | |
 |---|---|
 | `qa-assist init [--link-agents]` | create `qa-assist/` (config, playbook, runtime, flow template) |
 | `qa-assist new <id>` | new flow from the template |
-| `qa-assist flows` | flows in run order, their script state (ok / missing-script / stale / unstamped) and `after` / `restart` / `timeout` |
-| `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow |
+| `qa-assist flows` | flows in run order, their script state (ok / missing-script / stale / unstamped / drift) and `after` / `restart` / `timeout`; for `drift`, why |
+| `qa-assist stamp <id…> \| --all` | mark scripts as written from the current flow; refuses (exit 1, listing why) when the script's steps don't match the flow's numbered steps |
 | `qa-assist discover [--json] [--ports 3000,8080]` | read-only: local ports that answer HTTP, with status, page title and server header |
 | `qa-assist doctor` | k6, browser, config, `.env.qa` key names (never values), app, flows |
 | `qa-assist run [--only ids] [--tag t] [--headed \| --headless] [--fail-fast] [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), print one line per finished step, collect evidence. `--fail-fast` ends a flow at its first failed step, soft steps included |
 | `qa-assist run --load [--vus 10] [--duration 2m]` | the same flows as a browser load test with Web Vitals (LCP, CLS, INP…) |
 | `qa-assist watch [run-dir\|latest] [--follow]` | what a run is doing now (`live.md`); `--follow` prints each step as it ends, with its screenshot path, until the run ends. Exit 0 finished, 1 still running |
 | `qa-assist stop [run-dir\|latest] [--all]` | stop the running flow and its browser; it's recorded as `stopped` (not failed) and the flows `after` it are skipped. `--all` also skips the flows not started yet |
-| `qa-assist report [run-dir]` | validate the agent's `judgments.json`, rebuild `report.html` |
+| `qa-assist report [run-dir]` | validate the agent's `judgments.json` (no Pass with a `matches_spec: "no"` step, or an unreviewed passed flow), rebuild `report.html` |
 | `qa-assist update` | refresh the files qa-assist owns in this repo |
 | `qa-assist upgrade` | update the installed tool (`git pull` in `~/.qa-assist`) |
 | `qa-assist install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
@@ -190,10 +199,10 @@ it and reruns that flow, instead of waiting for the whole run (or a paid flow) t
 | File | |
 |---|---|
 | `report.html` | the visual report: verdict, findings, screenshot strip per flow (click to enlarge), failed requests |
-| `review.md` | the agent's judging worksheet, one entry per step |
+| `review.md` | the agent's judging worksheet: each flow's numbered steps beside the script steps, then one entry per step |
 | `results.json` | every fact the CLI recorded |
 | `live.md`, `live.jsonl` | the run as it happens: current state, and every event (step start/end, notes, failures) |
-| `summary.md` | short overview, including what's new or fixed since the last run |
+| `summary.md` | short overview: flows, each numbered flow step beside its script step, result and screenshot, and what's new or fixed since the last run |
 | `judgments.json`, `report.md` | written by the agent |
 | `screens/`, `artifacts/`, `k6/`, `app.log` | evidence |
 
@@ -211,6 +220,12 @@ These come from k6 browser:
 
 ## Changes
 
+Full list: [CHANGELOG.md](CHANGELOG.md).
+
+- **0.4.0:** flows are whole journeys (`after`, `restart: before`, per-flow `timeout`); watch a run live
+  (`watch`, `stop`, `--fail-fast`, per-step screenshots as they happen); scripts follow the flow spec
+  (one numbered `step()` per flow step, `stamp` refuses and `flows` shows `drift` otherwise, and the
+  agent's intent review gates a Pass).
 - **0.3.0:** the agent asks once at the start (one message, one "go" for the drafted flows) and finishes
   every flow on its own: it fixes and reruns its script failures before judging. New `browser.headed`
   setting and `run --headless`; `doctor` checks the display for headed runs.

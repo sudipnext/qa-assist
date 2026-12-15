@@ -1,0 +1,51 @@
+# Changelog
+
+## 0.4.0
+
+Flows are whole journeys, you can watch a run as it happens, and scripts have to follow the flow spec.
+
+**End-to-end flows**
+- A flow is one whole user journey, start to finish. The playbook, skill and docs say so, and the agent
+  proposes merging flows that share state ("open the newest X") in its one flow-set message.
+- Front matter `after: [<id>]`: run order follows it (ties by id); a flow is skipped with
+  `after <id> failed` when one it depends on didn't pass. Cycles and unknown ids are clear errors.
+- `restart: before`: restart the app before a flow (`app.restart`, or `app.stop` + `app.start`) and record
+  it in the summary.
+- `timeout:` per flow, overriding `flowTimeout`.
+
+**Live watch**
+- `run` prints one line per finished step and keeps `<run>/live.md` and `<run>/live.jsonl` current.
+- Step screenshots are saved the moment each step ends (viewport JPEG; runtime 0.2.0).
+- `qa-assist watch [run] [--follow]` and `qa-assist stop [run] [--all]`; a stopped flow is recorded as
+  `stopped`, and a stopped run can't be judged a pass.
+- `run --fail-fast` ends a flow at its first failed step, soft steps included.
+
+**Scripts follow the flow spec**
+- Step traceability: every numbered step under `## Steps` is exactly one script `step()` titled with the
+  same number (`step("3. …")`), in order. Helper steps start with `setup:` or `0.`.
+- `qa-assist stamp` refuses (exit 1) a script with missing, duplicated, out-of-order or extra steps, and
+  lists them. `qa-assist flows` has a new state, `drift`, for a stamped script that no longer lines up,
+  with the reasons (also in `flows --json` as `drift`).
+- `results.json` gives each step its `specStep` and each flow a `trace` (spec step → script step, result,
+  screenshot); `summary.md` and `review.md` show it as a table, and `report.html` shows the spec step
+  under each screenshot.
+- Intent review: `judgments.json` steps take `matches_spec: "yes" | "no"` with a one-line `spec_reason`.
+  `qa-assist report` refuses a pass or pass-with-issues when any step is `"no"`, or when a passed flow
+  has steps without `matches_spec`.
+- Skill and guide: restate each spec step (action, where, observable result) before writing code; drive
+  the UI the way the spec says; make every choice explicitly with exact matches and assert it; map every
+  "What good looks like" / "Watch for" line to an assertion or a `note()`.
+
+## 0.3.0
+
+- The agent asks once at the start (one message, one "go" for the drafted flows) and finishes every flow
+  on its own: it fixes and reruns its script failures before judging.
+- `browser.headed` setting and `run --headless`; `doctor` checks the display for headed runs.
+
+## 0.2.0
+
+- Guided "start QA" conversation, the app's own env names, `qa-assist discover`.
+
+## 0.1.0
+
+- First release: `init`, flows and scripts, `run`, `report`, `install.sh`, `upgrade`.

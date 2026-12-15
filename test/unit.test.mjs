@@ -473,3 +473,20 @@ test("judgments: intent review (matches_spec) gates a pass", () => {
   assert.ok(shape.errors.some((e) => e.includes('steps[0]: matches_spec must be "yes" or "no"')));
   assert.ok(shape.errors.some((e) => e.includes("steps[1]: matches_spec needs a one-line spec_reason")));
 });
+
+test("docs: scripts follow the flow spec (traceability, intent before code, intent review)", () => {
+  const root = path.join(here, "..");
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const s of ["setup:", "drift", "matches_spec"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
+  }
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const s of ["Auto (English)", "Intent before code", "header comment"]) assert.ok(doc.toLowerCase().includes(s.toLowerCase()), `${rel}: ${s}`);
+  }
+  const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+  assert.match(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), new RegExp(`^## ${pkg.version.replace(/\./g, "\\.")}$`, "m"));
+  // The flow template's own steps are traceable.
+  const tpl = readFileSync(path.join(root, "templates", "qa-assist", "flows", "_template.md"), "utf8");
+  assert.deepEqual(specSteps(tpl).map((s) => s.n), [1, 2, 3, 4]);
+});
