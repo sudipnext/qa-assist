@@ -5,13 +5,14 @@
 //   report.html   the visual report (scripted results only until the agent adds judgments.json)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { buildReport } from "./report.mjs";
+import { buildReport, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
-import { frozenWarnings, timingLine } from "./report.mjs";
 
-export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreRequests = [] }) {
+export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [] }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
-  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error");
+  // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
+  const unbuilt = (run.notBuilt ?? []).length;
+  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0);
   const stopped = outFlows.filter((f) => f.status === "stopped").length;
   const gate = {
     // stopped: no check failed, but a flow was cut short by `qa-assist stop`, so nothing is proven.
@@ -20,6 +21,8 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, ignoreR
     passed: outFlows.filter((f) => f.status === "passed").length,
     failed: outFlows.filter((f) => f.status === "failed" || f.status === "error").length,
     skipped: outFlows.filter((f) => f.status === "skipped").length,
+    unbuilt,
+    strict: !!strict,
     stopped,
     appFailed: !!appFailed,
   };
@@ -188,11 +191,11 @@ function summaryMd(r) {
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
-  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gate.passed} passed, ${gate.failed} failed, ${gate.skipped} skipped${gate.stopped ? `, ${gate.stopped} stopped` : ""}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
+  L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gateCounts(gate)}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
   if (run.timing) L.push(`- Time (wall clock): ${timingLine(run.timing)}`);
   for (const w of frozenWarnings(run)) L.push(`- **Warning:** ${w}`);
-  if (run.frozen) L.push("- Frozen: every flow ran its saved, built script; none changed during the run");
+  if (run.frozen) L.push("- Frozen: every flow that ran used its saved, built script; none changed during the run");
   L.push("");
   L.push("| Flow | Status | Steps | Time | Error |");
   L.push("|---|---|---|---|---|");
@@ -231,6 +234,8 @@ function summaryMd(r) {
       L.push(`| ${f.id} | ${l.vus ?? "–"} | ${l.iterations ?? "–"} | ${v(l.LCP?.p75)} | ${v(l.CLS?.p75, "")} | ${v(l.INP?.p75)} | ${l.checks ? `${Math.round(l.checks.rate * 100)}%` : "–"} |`);
     }
   }
+  const nb = notBuiltLine(run);
+  if (nb) L.push("", nb);
   L.push("");
   return L.join("\n");
 }
@@ -283,6 +288,8 @@ function reviewMd(r) {
     L.push("", "## Not run (write or refresh these scripts)");
     for (const n of r.notRun) L.push(`- ${n.id}: ${n.reason}`);
   }
+  const nb = notBuiltLine(r.run);
+  if (nb) L.push("", `${nb} (A QA run never builds them; list them in report.md with this line.)`);
   L.push("");
   return L.join("\n");
 }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
 import { afterBlocker, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
-import { timingLine } from "./report.mjs";
+import { gateCounts, notBuiltLine, timingLine } from "./report.mjs";
 import { clearK6Pid, clearRunFiles, flowLine, killTree, lineTail, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeK6Pid } from "./live.mjs";
 import { scrubDir, scrubText } from "./scrub.mjs";
 import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, resolveHeaded, secretValues, sha12, stamp, UsageError, which } from "./util.mjs";
@@ -22,17 +22,18 @@ export const RUN_HELP = `qa-assist run [options]
   --skip-start        don't start the app; fail if it isn't up
   --keep-app          leave the app running if qa-assist started it
   --fail-fast         end each flow at its first failed step (soft steps too)
-  --allow-unbuilt     run anyway when selected flows aren't built (not \`ok\` in \`qa-assist flows\`);
-                      they are skipped as \`script not built\`
+  --strict            unbuilt flows fail the gate instead of being skipped (for CI)
   --load              run the flows as a load test (no per-step screenshots)
   --vus <n>           load: virtual users (default qa.config.json load.vus)
   --duration <d>      load: e.g. 30s, 2m (default load.duration)
 
-Building scripts and running QA are separate. A QA run (no --only, or several --only ids) only
-runs built scripts: it refuses to start while a selected flow is missing-script, stale,
-unstamped, drift or no-spec, unless --allow-unbuilt. \`--only <one id>\` runs that flow whatever its
-state, for building and fixing a script. results.json records the script hashes used and
-\`frozen: true\` when every flow was built and no script or flow file changed during the run.
+Building scripts and running QA are separate. A QA run (no --only, or several --only ids) runs
+the built scripts (\`ok\` in \`qa-assist flows\`) and skips the rest: missing-script, unstamped,
+drift and no-spec as \`not built\`, stale as \`spec changed, rebuild\`. It never refuses and exits
+non-zero only on real failures (with --strict, unbuilt flows fail the gate too). \`--only <one id>\`
+runs that flow whatever its state, for building and fixing a script. results.json records the
+script hashes used and \`frozen: true\` when every flow that ran was built and no script or flow
+file changed during the run.
 
 Flows run in \`after\` order (ties by id). A flow whose \`after\` flow didn't pass is skipped;
 \`--only\` runs just the named flows, so name the earlier ones too to run a whole chain.
@@ -40,11 +41,11 @@ Flows run in \`after\` order (ties by id). A flow whose \`after\` flow didn't pa
 While it runs: one line per finished step, <run>/live.md and <run>/live.jsonl stay current;
 \`qa-assist watch latest --follow\` follows it, \`qa-assist stop latest\` stops the running flow.
 
-Exit: 0 all scripted checks passed, 1 a check failed or a flow was stopped, 2 usage/config,
-3 app not reachable.`;
+Exit: 0 all scripted checks passed (skipped unbuilt flows don't count), 1 a check failed, a flow
+was stopped, or (--strict) a flow isn't built, 2 usage/config, 3 app not reachable.`;
 
 export async function cmdRun(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", "allow-unbuilt": "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", load: "bool", vus: "string", duration: "string", help: "bool" });
   if (args.help) return console.log(RUN_HELP), 0;
   if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
   const qaDir = findQaDir();
@@ -55,17 +56,11 @@ export async function cmdRun(argv) {
   const allFlows = orderFlows(listFlows(qaDir));
   const selected = selectFlows(allFlows, { only: args.only, tag: args.tag });
   const wanted = allFlows.filter((f) => (!args.only?.length || args.only.includes(f.id)) && (!args.tag?.length || f.tags.some((t) => args.tag.includes(t))));
-  // A QA run runs frozen scripts: every selected flow must be built (`ok`). `--only <one id>` is
-  // build iteration (section C of the playbook), so it may run a script that isn't stamped yet.
+  // A QA run runs the built (`ok`) scripts and skips the rest; it never builds and never refuses.
+  // `--only <one id>` is build iteration (section C of the playbook), so it runs the script whatever its state.
   const fullRun = args.only?.length !== 1;
   const unbuilt = wanted.filter((f) => f.state !== "ok");
-  if (fullRun && unbuilt.length && !args["allow-unbuilt"])
-    throw new UsageError(
-      `scripts not built for ${unbuilt.length} selected flow(s):\n  ${unbuilt.map((f) => `${f.id} (${f.state})`).join("\n  ")}\n` +
-        "A QA run only runs built scripts. Build them first (write or fix the script, `qa-assist stamp <id>`, `qa-assist run --only <id>`; see `qa-assist flows`),\n" +
-        "or pass --allow-unbuilt to run the rest and skip these as `script not built`.",
-    );
-  const skipUnbuilt = fullRun && unbuilt.length > 0; // only reached with --allow-unbuilt
+  const skipUnbuilt = fullRun && unbuilt.length > 0;
   const flows = skipUnbuilt ? wanted : selected;
   const notRun = skipUnbuilt ? [] : wanted.filter((f) => !flows.includes(f)).map((f) => ({ id: f.id, title: f.title, reason: f.state }));
   if (!flows.length) {
@@ -104,10 +99,13 @@ export async function cmdRun(argv) {
     k6: k6Version(),
     previousRun,
     restarts: [],
-    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, failFast: !!args["fail-fast"], allowUnbuilt: !!args["allow-unbuilt"], vus: args.vus ?? null, duration: args.duration ?? null },
+    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, failFast: !!args["fail-fast"], strict: !!args.strict, vus: args.vus ?? null, duration: args.duration ?? null },
     // The scripts and flow specs this run used (sha256, 12 hex), checked again when it ends.
     scripts: hashFlows(wanted, qaDir),
-    unbuilt: unbuilt.map((f) => ({ id: f.id, state: f.state })),
+    // Selected flows that weren't built; `skipped: false` only for a single `--only` flow run while building.
+    unbuilt: unbuilt.map((f) => ({ id: f.id, state: f.state, skipped: skipUnbuilt })),
+    // The ids a QA run skipped because their script isn't built (the report's "Not built" line).
+    notBuilt: skipUnbuilt ? unbuilt.map((f) => f.id) : [],
   };
   console.log(`run dir: ${runDir}`);
   const onSignal = (sig) => {
@@ -117,11 +115,11 @@ export async function cmdRun(argv) {
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
-  const unbuiltIds = new Set(skipUnbuilt ? unbuilt.map((f) => f.id) : []);
-  for (const f of unbuilt.filter((f) => unbuiltIds.has(f.id))) console.log(c.yellow(`warning: ${f.id}: script not built (${f.state}); skipped (--allow-unbuilt)`));
-  for (const f of flows.filter((f) => !unbuiltIds.has(f.id))) if (f.state === "stale" || f.state === "unstamped")
+  const unbuiltReasons = new Map(skipUnbuilt ? unbuilt.map((f) => [f.id, unbuiltReason(f)]) : []);
+  for (const f of unbuilt.filter((f) => unbuiltReasons.has(f.id))) console.log(c.yellow(`${args.strict ? "error" : "skip"}: ${f.id}: ${unbuiltReasons.get(f.id)} (${f.state})${args.strict ? "; fails the gate (--strict)" : ""}`));
+  for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) if (f.state === "stale" || f.state === "unstamped")
     console.log(c.yellow(`warning: ${f.id}: script is ${f.state} (flow spec changed or never stamped); regenerate it and run \`qa-assist stamp ${f.id}\``));
-  for (const f of flows.filter((f) => !unbuiltIds.has(f.id))) if (f.state === "drift")
+  for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) if (f.state === "drift")
     console.log(c.yellow(`warning: ${f.id}: script drift (its steps don't match flows/${path.basename(f.spec)}: ${f.drift[0]}); fix it and run \`qa-assist stamp ${f.id}\``));
 
   let app;
@@ -136,7 +134,7 @@ export async function cmdRun(argv) {
     const outcomes = new Map(notRun.map((n) => [n.id, `not run: ${n.reason}`]));
     for (const [i, f] of flows.entries()) {
       live.flowBegin(f, i + 1);
-      const blocked = stopAllRequested(runDir) ? "run stopped (qa-assist stop --all)" : unbuiltIds.has(f.id) ? "script not built" : afterBlocker(f, outcomes);
+      const blocked = stopAllRequested(runDir) ? "run stopped (qa-assist stop --all)" : unbuiltReasons.get(f.id) ?? afterBlocker(f, outcomes);
       if (!blocked && f.restart === "before") {
         const r = await restartApp(config, qaDir, runDir, app, { flowId: f.id, log: (m) => console.log(c.dim(m)) });
         app = r.handle;
@@ -166,21 +164,23 @@ export async function cmdRun(argv) {
   run.finishedAt = new Date().toISOString();
   run.durationMs = Date.now() - startedAt.getTime();
   run.timing = { totalMs: run.durationMs, appStartMs, restartsMs: run.restarts.reduce((n, x) => n + x.ms, 0), flows: results.map((r) => ({ id: r.id, status: r.status, ms: r.ms })) };
-  // Frozen: every selected flow was built and no script or spec changed while the run went on, so the
-  // results come from the saved scripts and nothing was fixed mid-run.
+  // Frozen: every flow that ran was built and no script or spec changed while the run went on, so the
+  // results come from the saved scripts and nothing was fixed mid-run. Skipped unbuilt flows don't count.
   run.changedDuringRun = changedFiles(run.scripts, hashFlows(wanted, qaDir));
-  run.frozen = unbuilt.length === 0 && run.changedDuringRun.length === 0;
-  const out = buildRunOutputs({ runDir, run, flows: results, notRun, appFailed: exitCode === 3, ignoreRequests: config.ignoreRequests });
+  run.frozen = !run.unbuilt.some((u) => !u.skipped) && run.changedDuringRun.length === 0;
+  const out = buildRunOutputs({ runDir, run, flows: results, notRun, appFailed: exitCode === 3, strict: !!args.strict, ignoreRequests: config.ignoreRequests });
   live.runEnd(out.gate);
   clearRunFiles(runDir);
   const scrub = scrubDir(runDir, secrets);
   if (scrub.redactions) console.log(c.yellow(`scrub: redacted ${scrub.redactions} secret occurrence(s) in ${scrub.files} file(s)`));
 
-  console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red(`GATE ${out.gate.status.toUpperCase()}`)}  ${out.gate.passed} passed, ${out.gate.failed} failed, ${out.gate.skipped} skipped${out.gate.stopped ? `, ${out.gate.stopped} stopped` : ""}${notRun.length ? `, ${notRun.length} not run` : ""}`);
+  console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red(`GATE ${out.gate.status.toUpperCase()}`)}  ${gateCounts(out.gate)}${notRun.length ? `, ${notRun.length} not run` : ""}`);
   console.log(`time:    ${timingLine(run.timing)}`);
   if (run.changedDuringRun.length) console.log(c.yellow(`warning: scripts changed during the run: ${run.changedDuringRun.join(", ")} (not a frozen run; run again for a result from the saved scripts)`));
   console.log(`report:  ${path.join(runDir, "report.html")}`);
   console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every step, then write judgments.json and run \`qa-assist report\`)`);
+  const nb = notBuiltLine(run);
+  if (nb) console.log(`\n${nb}`);
   if (exitCode) return exitCode;
   return out.gate.status === "passed" ? 0 : 1;
 }
@@ -377,6 +377,11 @@ function skippedResult(flow, reason, qaDir) {
     artifacts: [],
     k6: null,
   };
+}
+
+/** The skip reason for a flow a QA run doesn't run because its script isn't built. */
+export function unbuiltReason(flow) {
+  return flow.state === "stale" ? "spec changed, rebuild" : "not built";
 }
 
 /** { id: { script, spec } } content hashes (null when the file is missing), paths relative to qaDir. */

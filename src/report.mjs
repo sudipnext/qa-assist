@@ -23,6 +23,8 @@ export function cmdReport(argv) {
   for (const w of warnings) console.log(c.yellow(`warning: ${w}`));
   for (const e of errors) console.log(c.red(`error: ${e}`));
   console.log(`report: ${path.join(runDir, "report.html")}`);
+  const nb = notBuiltLine(JSON.parse(readFileSync(path.join(runDir, "results.json"), "utf8")).run);
+  if (nb) console.log(nb);
   return errors.length ? 2 : 0;
 }
 
@@ -132,13 +134,25 @@ export function buildReport(runDir, { quiet = false } = {}) {
   return { errors, warnings };
 }
 
-/** Why a run isn't frozen (scripts changed mid-run, or flows ran or were skipped unbuilt). Old runs: none. */
+/** Why a run isn't frozen (scripts changed mid-run, or unbuilt scripts ran). Old runs: none. */
 export function frozenWarnings(run) {
   if (run?.frozen !== false) return [];
   const out = [];
   if (run.changedDuringRun?.length) out.push(`scripts changed during the run: ${run.changedDuringRun.join(", ")}; these results may not come from the saved scripts (run again)`);
-  if (run.unbuilt?.length) out.push(`not a frozen run: scripts not built for ${run.unbuilt.map((u) => `${u.id} (${u.state})`).join(", ")}`);
+  const ran = (run.unbuilt ?? []).filter((u) => !u.skipped);
+  if (ran.length) out.push(`not a frozen run: ran scripts that aren't built: ${ran.map((u) => `${u.id} (${u.state})`).join(", ")}`);
   return out;
+}
+
+/** The last line of a run's summary and report when a QA run skipped unbuilt flows; null otherwise. */
+export function notBuiltLine(run) {
+  const ids = run?.notBuilt ?? [];
+  return ids.length ? `Not built: ${ids.join(", ")}. Say "build scripts" to build them.` : null;
+}
+
+/** "3 passed, 1 failed, 2 skipped (2 not built), 1 stopped" */
+export function gateCounts(g) {
+  return `${g.passed} passed, ${g.failed} failed, ${g.skipped} skipped${g.unbuilt ? ` (${g.unbuilt} not built${g.strict ? ", --strict: fails the gate" : ""})` : ""}${g.stopped ? `, ${g.stopped} stopped` : ""}`;
 }
 
 const findingKey = (f) => `${f.flow ?? ""}|${String(f.title ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`;
@@ -243,6 +257,8 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
   const t = run.timing;
   const timeRow = t ? `<div class="lbl small">Time (wall clock): ${esc(timingLine(t))}${run.frozen ? ` · <span class="t-ok">frozen scripts</span>` : ""}</div>` : "";
   const errBox = errors.length ? `<div class="card warnbox"><b>judgments.json has problems, so it's not shown</b><pre class="mono">${esc(errors.join("\n"))}</pre></div>` : "";
+  const nb = notBuiltLine(run);
+  const notBuilt = nb ? `<div class="card notbuilt"><b>${esc(nb)}</b></div>` : "";
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>QA report: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
@@ -251,7 +267,7 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
 <div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
-${flowCards}${net}${notRun}
+${flowCards}${net}${notRun}${notBuilt}
 <div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.k6 ?? "")}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
