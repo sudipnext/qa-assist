@@ -4,6 +4,7 @@
     "baseUrl": "http://localhost:3000",
     "start": "",
     "stop": "",
+    "restart": "",
     "cwd": "..",
     "healthPath": "/",
     "startTimeoutSec": 180,

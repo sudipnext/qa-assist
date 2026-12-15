@@ -2,10 +2,12 @@
 // Pages: / (home), /login, /dashboard (needs the session cookie), /export (download link).
 // Planted problems: /dashboard requests a missing avatar (404) and logs a console error.
 import http from "node:http";
+import { writeFileSync } from "node:fs";
 
 const PORT = Number(process.env.PORT || 4317);
 const USER = process.env.APP_USER || "qa@example.test";
 const PASS = process.env.APP_PASSWORD || "correct-horse-battery";
+if (process.env.PID_FILE) writeFileSync(process.env.PID_FILE, String(process.pid)); // lets app.stop find it
 const SESSION = "s3ss10n-" + Math.random().toString(36).slice(2);
 
 const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title} · Tinyapp</title>

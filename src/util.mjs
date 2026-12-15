@@ -53,6 +53,7 @@ export function loadConfig(qaDir) {
       baseUrl: app.baseUrl ?? "http://localhost:3000",
       start: app.start ?? "",
       stop: app.stop ?? "",
+      restart: app.restart ?? "",
       healthPath: app.healthPath ?? "/",
       startTimeoutSec: app.startTimeoutSec ?? 180,
       logs: app.logs ?? "",

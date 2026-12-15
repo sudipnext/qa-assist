@@ -38,8 +38,11 @@ export function listFlows(qaDir) {
     byId.set(id, {
       id,
       title: meta.title || id,
-      tags: Array.isArray(meta.tags) ? meta.tags : meta.tags ? [meta.tags] : [],
-      requires: Array.isArray(meta.requires) ? meta.requires : meta.requires ? [meta.requires] : [],
+      tags: asList(meta.tags),
+      requires: asList(meta.requires),
+      after: asList(meta.after),
+      restart: meta.restart || null,
+      timeout: meta.timeout || null,
       spec: file,
       specHash: sha12(text),
       script: null,
@@ -51,7 +54,7 @@ export function listFlows(qaDir) {
     const head = readFileSync(file, "utf8").split("\n", 3).join("\n");
     const m = HEADER_RE.exec(head);
     const id = m?.[1] ?? f.replace(/\.k6\.js$/, "");
-    const entry = byId.get(id) ?? { id, title: id, tags: [], requires: [], spec: null, specHash: null };
+    const entry = byId.get(id) ?? { id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, spec: null, specHash: null };
     entry.script = file;
     entry.scriptSpecHash = m?.[2] ?? null;
     byId.set(id, entry);
@@ -91,4 +94,75 @@ export function selectFlows(flows, { only, tag, includeStale = true } = {}) {
   if (tag?.length) out = out.filter((f) => f.tags.some((t) => tag.includes(t)));
   if (!includeStale) out = out.filter((f) => f.state === "ok" || f.state === "no-spec");
   return out;
+}
+
+function asList(v) {
+  return Array.isArray(v) ? v : v ? [String(v)] : [];
+}
+
+/** "90s", "2m", "1.5h", "500ms" → milliseconds; anything else → null. */
+export function parseDuration(d) {
+  const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(String(d ?? "").trim());
+  return m ? Number(m[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[m[2]] : null;
+}
+
+/** Check the run-related front matter (after, restart, timeout) of every flow; one error lists all problems. */
+export function checkFlows(flows) {
+  const ids = new Set(flows.map((f) => f.id));
+  const problems = [];
+  for (const f of flows) {
+    for (const d of f.after) {
+      if (d === f.id) problems.push(`${f.id}: after: lists itself`);
+      else if (!ids.has(d)) problems.push(`${f.id}: after: unknown flow id "${d}"`);
+    }
+    if (f.restart && f.restart !== "before") problems.push(`${f.id}: restart: "${f.restart}" (the only value is "before")`);
+    if (f.timeout && parseDuration(f.timeout) === null) problems.push(`${f.id}: timeout: "${f.timeout}" (use e.g. 90s, 15m, 1h)`);
+  }
+  if (problems.length) throw new UsageError(`flow front matter:\n  ${problems.join("\n  ")}`);
+  return flows;
+}
+
+/**
+ * Run order: every flow after the flows in its `after`, ties by id. Throws on unknown ids and
+ * cycles (naming the cycle).
+ */
+export function orderFlows(flows) {
+  checkFlows(flows);
+  const byId = new Map(flows.map((f) => [f.id, f]));
+  const waiting = new Map(flows.map((f) => [f.id, new Set(f.after)]));
+  const out = [];
+  while (waiting.size) {
+    const ready = [...waiting].filter(([, deps]) => deps.size === 0).map(([id]) => id).sort((a, b) => a.localeCompare(b));
+    if (!ready.length) throw new UsageError(`flows form a cycle through \`after\`: ${findCycle(waiting).join(" → ")}`);
+    const id = ready[0];
+    out.push(byId.get(id));
+    waiting.delete(id);
+    for (const deps of waiting.values()) deps.delete(id);
+  }
+  return out;
+}
+
+function findCycle(waiting) {
+  // Every remaining flow still waits on another remaining one, so walking `after` must loop.
+  const path = [];
+  let id = [...waiting.keys()].sort((a, b) => a.localeCompare(b))[0];
+  while (!path.includes(id)) {
+    path.push(id);
+    id = [...waiting.get(id)].sort((a, b) => a.localeCompare(b))[0];
+  }
+  return [...path.slice(path.indexOf(id)), id];
+}
+
+/**
+ * Why `flow` can't run, given what happened to the flows before it in this run (id → status,
+ * or "not-run: <reason>"); null when it can. A flow in `after` that isn't part of this run
+ * (left out by --only / --tag) doesn't block it.
+ */
+export function afterBlocker(flow, outcomes) {
+  for (const d of flow.after) {
+    const s = outcomes.get(d);
+    if (s === undefined || s === "passed") continue;
+    return `after ${d} failed` + (s === "failed" ? "" : s === "error" ? " (error)" : ` (${s})`);
+  }
+  return null;
 }

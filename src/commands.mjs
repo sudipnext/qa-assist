@@ -3,8 +3,8 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSyn
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { isUp } from "./app.mjs";
-import { listFlows, stampScript } from "./flows.mjs";
+import { isUp, restartPlan } from "./app.mjs";
+import { listFlows, orderFlows, stampScript } from "./flows.mjs";
 import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, resolveHeaded, SECRET_KEY_RE, UsageError, which } from "./util.mjs";
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
@@ -144,14 +144,17 @@ export function cmdNew(argv) {
 
 export function cmdFlows(argv) {
   const args = parseArgs(argv, { json: "bool", help: "bool" });
-  if (args.help) return console.log("qa-assist flows [--json]\n\nList flows and their script state: ok, missing-script, stale, unstamped, no-spec."), 0;
+  if (args.help) return console.log("qa-assist flows [--json]\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, no-spec; plus after, restart and timeout when set."), 0;
   const qaDir = findQaDir();
-  const flows = listFlows(qaDir);
-  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, state, spec, script }) => ({ id, title, tags, requires, state, spec: spec && path.relative(qaDir, spec), script: script && path.relative(qaDir, script) })), null, 2)), 0;
+  const flows = orderFlows(listFlows(qaDir));
+  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, restart, timeout, state, spec, script }) => ({ id, title, tags, requires, after, restart, timeout, state, spec: spec && path.relative(qaDir, spec), script: script && path.relative(qaDir, script) })), null, 2)), 0;
   if (!flows.length) return console.log("no flows yet: add qa-assist/flows/<id>.md (qa-assist new <id>)"), 0;
   const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, "no-spec": c.dim };
   const w = Math.max(...flows.map((f) => f.id.length));
-  for (const f of flows) console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${c.dim(f.title)}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}`);
+  for (const f of flows) {
+    const run = [f.after.length && `after ${f.after.join(", ")}`, f.restart && `restart ${f.restart}`, f.timeout && `timeout ${f.timeout}`].filter(Boolean).join(" · ");
+    console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${c.dim(f.title)}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}${run ? `  ${run}` : ""}`);
+  }
   const todo = flows.filter((f) => f.state !== "ok" && f.state !== "no-spec");
   if (todo.length) console.log(c.dim(`\n${todo.length} flow(s) need a script written or refreshed; then run \`qa-assist stamp <id>\``));
   return 0;
@@ -228,6 +231,12 @@ export async function cmdDoctor(argv) {
 
   const flows = listFlows(qaDir);
   if (!flows.length) warn("no flows yet: add qa-assist/flows/<id>.md");
+  try {
+    orderFlows(flows);
+    for (const f of flows) if (f.restart === "before") restartPlan(config, f.id);
+  } catch (e) {
+    fail(e.message);
+  }
   for (const f of flows) {
     const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
     if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);

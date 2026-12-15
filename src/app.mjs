@@ -1,7 +1,8 @@
 // Boot / health-check / stop the app under test, as described in qa.config.json `app`.
 import { spawn, execSync } from "node:child_process";
-import { openSync, closeSync, writeFileSync } from "node:fs";
+import { appendFileSync, openSync, closeSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { UsageError } from "./util.mjs";
 
 export async function isUp(baseUrl, healthPath = "/") {
   const url = new URL(healthPath, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`).toString();
@@ -27,6 +28,13 @@ export async function ensureApp(config, qaDir, runDir, { skipStart = false, log 
   if (skipStart || !start) {
     throw Object.assign(new Error(`app is not reachable at ${baseUrl}${healthPath}` + (start ? "" : " and qa.config.json has no app.start")), { code: 3 });
   }
+  const child = await startApp(config, qaDir, runDir, log);
+  return { started: true, child, reused: false };
+}
+
+/** Run `app.start` in the background (log: <runDir>/app-start.log) and wait for healthPath. */
+async function startApp(config, qaDir, runDir, log) {
+  const { baseUrl, healthPath, start, startTimeoutSec } = config.app;
   const cwd = path.resolve(qaDir, config.app.cwd);
   const logFile = path.join(runDir, "app-start.log");
   const fd = openSync(logFile, "a");
@@ -39,7 +47,7 @@ export async function ensureApp(config, qaDir, runDir, { skipStart = false, log 
   while (Date.now() < deadline) {
     if (await isUp(baseUrl, healthPath)) {
       log(`app: up after ${Math.round((startTimeoutSec * 1000 - (deadline - Date.now())) / 1000)}s`);
-      return { started: true, child, reused: false };
+      return child;
     }
     // A start command may exit 0 after launching containers in the background (docker compose up -d).
     if (exited !== null && exited !== 0) break;
@@ -47,6 +55,64 @@ export async function ensureApp(config, qaDir, runDir, { skipStart = false, log 
   }
   stopChild(child);
   throw Object.assign(new Error(`app did not become healthy at ${baseUrl}${healthPath} within ${startTimeoutSec}s (see app-start.log)`), { code: 3 });
+}
+
+/**
+ * How `restart: before` restarts the app: `app.restart` when set, else `app.stop` then
+ * `app.start`. Throws a usage error when neither is configured.
+ */
+export function restartPlan(config, flowId = "?") {
+  const { restart, stop, start } = config.app;
+  if (restart) return { how: "app.restart", commands: [restart] };
+  if (stop && start) return { how: "app.stop + app.start", commands: [stop, start] };
+  throw new UsageError(
+    `flow ${flowId} has \`restart: before\`, but qa.config.json has no app.restart` +
+      (start || stop ? ` and no app.${stop ? "start" : "stop"}` : " and no app.stop + app.start") +
+      ` (e.g. "restart": "docker compose restart web")`,
+  );
+}
+
+/**
+ * Restart the app (see restartPlan) and wait for healthPath within startTimeoutSec. Returns the new
+ * app handle and how long it took; throws with code 3 when the app doesn't come back.
+ */
+export async function restartApp(config, qaDir, runDir, handle, { flowId, log = console.log } = {}) {
+  const plan = restartPlan(config, flowId);
+  const { baseUrl, healthPath, startTimeoutSec } = config.app;
+  const cwd = path.resolve(qaDir, config.app.cwd);
+  const started = Date.now();
+  const fail = (why) => Object.assign(new Error(`restart before ${flowId}: ${why} (see app-start.log)`), { code: 3 });
+  const logFile = path.join(runDir, "app-start.log");
+  appendFileSync(logFile, `\n--- restart before ${flowId} (${plan.how}) ---\n`);
+  const runCmd = (cmd) => {
+    log(`app: running \`${cmd}\``);
+    try {
+      appendFileSync(logFile, execSync(cmd, { cwd, stdio: ["ignore", "pipe", "pipe"], timeout: startTimeoutSec * 1000, maxBuffer: 16 * 1024 * 1024 }));
+    } catch (e) {
+      appendFileSync(logFile, `${e.stdout ?? ""}${e.stderr ?? ""}`);
+      throw fail(`\`${cmd}\` failed: ${e.message.split("\n")[0]}`);
+    }
+  };
+  let next = handle;
+  if (plan.how === "app.restart") {
+    runCmd(config.app.restart);
+  } else {
+    runCmd(config.app.stop);
+    stopChild(handle?.child);
+    const downBy = Date.now() + 30_000;
+    while (Date.now() < downBy && (await isUp(baseUrl, healthPath))) await new Promise((r) => setTimeout(r, 500));
+    if (await isUp(baseUrl, healthPath)) throw fail(`app still answers at ${baseUrl}${healthPath} 30s after app.stop`);
+    const child = await startApp(config, qaDir, runDir, log);
+    // An app that was already running before qa-assist is left running at the end, as it was found.
+    if (!handle?.started) child.unref();
+    next = { ...handle, child, started: !!handle?.started };
+  }
+  const deadline = started + startTimeoutSec * 1000;
+  while (!(await isUp(baseUrl, healthPath))) {
+    if (Date.now() > deadline) throw fail(`app did not become healthy at ${baseUrl}${healthPath} within ${startTimeoutSec}s`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return { handle: next, ms: Date.now() - started, how: plan.how };
 }
 
 export function stopApp(config, qaDir, handle, log = console.log) {
