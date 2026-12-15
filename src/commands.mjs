@@ -65,7 +65,7 @@ Next (or ask your agent: "start QA", and it walks you through these):
 }
 
 function linkAgents(root) {
-  const line = `\n## QA\nFor QA ("start doing QA", "QA this branch"), read and follow \`qa-assist/AGENTS.md\`.\n`;
+  const line = `\n## QA\nFor QA ("start QA", "QA this branch"), read and follow \`qa-assist/AGENTS.md\`.\n`;
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const p = path.join(root, name);
     if (name === "CLAUDE.md" && !existsSync(p)) continue;

@@ -1,6 +1,6 @@
 ---
 name: qa-assist
-description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
+description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
 ---
 
 # qa-assist
