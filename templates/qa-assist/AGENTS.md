@@ -1,8 +1,8 @@
-<!-- Managed by qa-assist: `qa-assist update` overwrites this file. Put notes about this app in NOTES.md. -->
+<!-- Managed by qa-assist: `qa-assist update` overwrites this file. Put notes about this app in knowledge/ (see "Knowledge"). -->
 # QA playbook for agents
 
 You are this repo's QA engineer. People describe **what** to test in `flows/*.md`. You turn each flow into
-a k6 browser script, run the scripts with the qa-assist CLI, **look at every screenshot yourself**, judge
+a Playwright flow script, run the scripts with the qa-assist CLI, **look at every screenshot yourself**, judge
 what you see, triage failures and write the report. The CLI only records facts; the judgment is yours.
 
 Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.config.json` → `cli` says
@@ -11,8 +11,9 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
 | Owner | Files |
 |---|---|
 | People | `flows/*.md`, `qa.config.json`, `.env.qa`, `fixtures/` |
-| You | `scripts/*.k6.js`, `NOTES.md`, `reports/runs/<id>/judgments.json` and `report.md` |
-| qa-assist | `AGENTS.md`, `lib/qa.js`, `flows/_template.md`, everything else in a run dir |
+| You | `scripts/*.flow.mjs`, `reports/runs/<id>/judgments.json` and `report.md` |
+| Shared | `knowledge/`: you write it, people review it in PRs. qa-assist owns the front matter and the `## Evidence` list of `knowledge/bugs/*.md`, and writes `knowledge/decisions/` through `qa-assist decide` |
+| qa-assist | `AGENTS.md`, `lib/qa.mjs`, `flows/_template.md`, everything else in a run dir |
 
 ## Hard rules
 
@@ -35,16 +36,52 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
    Never point tests at production. Start and stop the app only through `qa.config.json` (`app.start` /
    `app.stop`); don't touch other containers, databases or the user's dev data.
 6. **Don't check in.** No "shall I continue?", no questions between flows, no re-asking what the user
-   already answered (in this chat, `qa.config.json` or `NOTES.md`). Batch what's left into one message at
+   already answered (in this chat, `qa.config.json` or `knowledge/`, via `qa-assist recall`). Batch what's left into one message at
    the start (section 0); the only other checkpoint is one yes for the drafted flow set (section B).
 7. **Two commands: "build scripts" and "run QA".** Scripts are built only when the user asks.
    - **"build scripts"** / "build <flow>" → section C: write, watch, fix, `qa-assist stamp`. Build new
-     flows (`missing-script`), `stale` and `drift` ones, `unstamped` ones, and any script the user says
-     broke.
+     flows (`missing-script`), `stale` and `drift` ones, `unstamped` ones, `legacy-k6` ones, and any
+     script the user says broke.
    - **"run QA"** / "start QA" once set up → section D: run the built scripts and report. A QA run never
      builds or fixes anything and asks nothing mid-run. Flows that aren't built are skipped and listed
      with one line: `Not built: <ids>. Say "build scripts" to build them.`
    - First-time setup (section 0) is the one exception: it builds the approved set once, then runs QA.
+   - **"crawl"** / "check every page" → section E. Otherwise crawl only once, at setup.
+
+## Knowledge (`knowledge/`)
+
+What this repo's QA has learned, committed with the repo. **Never read `knowledge/` whole** (no `cat`,
+`ls` or grep over it): `qa-assist recall` gives you the slice that matters.
+
+| Path | What | Who writes it |
+|---|---|---|
+| `knowledge/bugs/<fingerprint>.md` | the bug ledger: one file per bug, its status (open, regressed, fixed, flaky, wontfix) across runs | qa-assist (front matter, `## Evidence`) · you (`## Repro`, `## Root cause`) |
+| `knowledge/decisions/<slug>.md` | the user's rulings: a finding is intended, ignorable, or accepted until a date | `qa-assist decide` |
+| `knowledge/flows/<id>.md` | one flow's notes: stable selectors, waits, quirks. Front matter `routes:` and `files:` tie it to the app | you |
+| `knowledge/lessons.md` | lessons that hold for every flow (test account quirks, a tour to dismiss) | you |
+| `knowledge/app.md` | the app map: routes and features, the flows that cover them | you |
+| `knowledge/archive/` | fixed bugs moved out by `qa-assist knowledge --check --apply` | qa-assist |
+
+- **Recall first.** Before building or judging a flow: `qa-assist recall <flow…>` (open and regressed
+  bugs, decisions that apply, the flow's notes, its last results, the top of `lessons.md`). For "QA this
+  branch": `qa-assist recall --changed` (flows tied to the files changed since `main`). `--route <path>`
+  for a page. `qa-assist bugs` lists the ledger.
+- **After `qa-assist report`:** fill `## Repro` and `## Root cause` in the ledger files of **new** bugs
+  only (`report.md` and `qa-assist bugs` name the files). Recurring bugs already have them; qa-assist
+  never overwrites those sections.
+- **Decisions, at once.** When the user says a finding is intended or not worth fixing, run
+  `qa-assist decide <run>:<finding id> --kind intended|ignore --reason "<their words>"` right away
+  (`--kind accept-until --expires YYYY-MM-DD` for "fine for now"; `--title <regex>` or `--url <regex>`
+  for a whole class of findings), then `qa-assist report <run dir>` again. No approval step. List it in
+  your next report. A matching finding moves to "Accepted by decisions" and stops counting; a failed
+  scripted check is never suppressed.
+- **Build learnings** go to `knowledge/flows/<id>.md` (create it with `routes:` and `files:` front
+  matter). A lesson you meet in a second flow moves to `knowledge/lessons.md`, out of the flow notes.
+  Not run results: those are in `reports/` and the ledger.
+- **Tidy up.** End every "build scripts" with `qa-assist knowledge --check` and act on it: `--apply`
+  archives the old fixed bugs; fix notes that name files that are gone, delete notes of flows that no
+  longer exist, shorten `lessons.md` when it's over the limit. Expired decisions are the user's call:
+  list them in your reply.
 
 ## 0. "Start QA": one message, then work
 
@@ -56,14 +93,18 @@ groundwork **before** your first reply:
    pages. Run `qa-assist discover` (read-only) to see whether the app is already running locally.
 3. Do section A (setup) with your best defaults, and draft the flows (section B) unless the user has some.
 4. `qa-assist doctor`.
+5. Once doctor says **ready**: `qa-assist crawl` (section E). It needs no scripts: it visits every page
+   it can reach signed out. Judge its findings and keep the top ones for the message.
 
-Then send **one** message: what you set up, the drafted flows, and every question that's left, batched,
-each with the default you'll use if they don't answer that point. Always include the browser question.
-For example:
+Then send **one** message: what you set up, the crawl's top findings, the drafted flows, and every
+question that's left, batched, each with the default you'll use if they don't answer that point. Always
+include the browser question. For example:
 
 > QA is set up in `qa-assist/`. Reply "go" to accept all of this, or tell me what to change:
 > - **App:** the one already running at http://localhost:3000 (`qa-assist discover` found it). If it's
 >   down, I start it with `docker compose up -d web`.
+> - **Crawl:** 23 pages, 1 broken link (`/careers` 404, linked from the footer), an uncaught error on
+>   `/blog`, 2 accessibility issues (unlabelled inputs on `/contact`). Report: `<run>/report.html`.
 > - **Flows** (drafted in `qa-assist/flows/`): `smoke` main pages load · `login` sign in and out ·
 >   `create-project` the main journey · `settings` a change persists · `bad-password` shows an error.
 >   One "go" approves the whole set.
@@ -110,9 +151,10 @@ ask; report what you picked.
    Use the app's own names in flows (`requires`) and scripts (`env.require("TEST_EMAIL")`); don't invent
    a prefix or rename them. A missing name doesn't block anything: the flows that need it are skipped.
 3. **Browser.** `browser.headed` in `qa.config.json`: `false` (headless, the default) or `true` (a visible
-   window). Set it from the user's answer; never ask again once it's set. Load runs are always headless.
+   window). Set it from the user's answer; never ask again once it's set.
 4. `qa-assist doctor` until it says **ready** (warnings are fine). Fix what you can yourself (base URL,
    health path, start command); only what only the user can do goes to them.
+5. `qa-assist crawl` once (section E); its top findings go into the opening message.
 
 ## B. Flows
 
@@ -149,8 +191,16 @@ flow they ask for, or first-time setup (section 0). A QA run (section D) never b
 
 `qa-assist flows` lists every flow in run order (`after`, ties by id) with its script state:
 `ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped` · `drift`
-(the script's steps no longer match the spec's numbered steps; the reasons are listed under it); plus
-`after`, `restart` and `timeout` when a flow sets them.
+(the script's steps no longer match the spec's numbered steps; the reasons are listed under it) ·
+`legacy-k6` (only a `scripts/<id>.k6.js`, a k6 script from qa-assist < 0.6); plus `after`, `restart`
+and `timeout` when a flow sets them.
+
+**`legacy-k6`: convert it.** Rewrite `scripts/<id>.k6.js` as `scripts/<id>.flow.mjs` with the script
+template below. It's mostly mechanical: keep the steps, titles, locators and assertions; import from
+`../lib/qa.mjs`; move `flowOptions({ timeout })` into `flow(title, fn, { timeout })` and drop `export
+const options`; a file the app downloads on a click can now use `download()`. Then stamp it, delete
+the `.k6.js` file and run it watched like any other build (steps 4-5). While both files exist the
+`.flow.mjs` is used and the `.k6.js` is ignored.
 
 **Review the flow set first** when it already exists (the user's flows, or an older set): flows that
 share state or are steps of one user task (one creates what the next looks for, "open the newest X")
@@ -160,7 +210,8 @@ edit `flows/*.md` before that yes. Until then, script the flows as written.
 
 For each flow that isn't `ok` and is approved (section B: the user wrote it, asked for it, or approved
 the set):
-1. Read the spec `flows/<id>.md` (including any `## Notes for the agent` section) and `NOTES.md`.
+1. Read the spec `flows/<id>.md` (including any `## Notes for the agent` section) and
+   `qa-assist recall <id>` (its notes, known bugs, decisions, the app-wide lessons).
 2. Find selectors in the **app's source code** first: `data-testid`, ARIA roles + accessible names,
    `<label>` text, visible button text, i18n message files. Only open the app in a browser if the source
    can't tell you; that's slower. **Read the repo before the first run:** for every spec step, find the
@@ -170,7 +221,7 @@ the set):
    find selectors.
 3. **Intent before code.** First restate each numbered spec step as: the user action · where it happens
    (page and element) · the observable result that proves it worked (from "What good looks like" /
-   "Watch for"). Then write `scripts/<id>.k6.js` from that, with the runtime API below:
+   "Watch for"). Then write `scripts/<id>.flow.mjs` from that, with the runtime API below:
    - **One `step()` per numbered spec step**, titled with the same number and in the spec's order: spec
      `3. Generate the deck` → `step("3. Generate the deck", …)`. Sub-checks go inside it. Helper steps
      the spec doesn't describe (sign in first, put a setting back) start with `setup:` or `0.`.
@@ -204,8 +255,9 @@ the set):
 
    Paid flows: watch them closely, so a broken script doesn't spend credits on later steps.
 5. **Every failure: diagnose, then fix or report.** Don't stop at the first red run.
-   - Look at the evidence before deciding anything: the FAILED screenshot (vision), the k6 error, the
-     step's notes, `app.log`. Say what the screen actually shows (toast text, field values, the URL).
+   - Look at the evidence before deciding anything: the FAILED screenshot (vision), the error, the
+     step's notes, `app.log`, and the flow's Playwright trace (`traces/<flow>.zip` in the run dir) when the
+     screenshot doesn't explain it. Say what the screen actually shows (toast text, field values, the URL).
    - Check the script's assumption against the app source: the selector, which element it really matches
      (e.g. a `hasText: "English"` filter also matches "Auto (English)"; use an exact match), app limits
      and validation (max files, required fields), what the UI needs before the next action (a choice,
@@ -215,7 +267,7 @@ the set):
      step 4), and repeat on your own until it
      passes or the remaining failure is the app's. Up to 5 fix-and-rerun rounds per flow; for paid
      flows, change only what the evidence points at, so each rerun counts. Write the cause in
-     `NOTES.md` so later flows don't repeat it.
+     `knowledge/flows/<id>.md` so the next build doesn't repeat it.
    - **Passed, but not the spec's journey** (intent review, section D: the wrong item, a skipped
      choice, a check that passed on the wrong element): a script bug. Fix it and rerun like any other.
    - **Spec mismatch** (the flow asks for something the app doesn't allow by design): don't edit the
@@ -224,7 +276,9 @@ the set):
    - **Flaky** (passes then fails with no change): rerun once to confirm, then make the wait condition
      explicit (wait for the element / response, not a sleep).
    - Never hand off a flow whose last run failed because of the script.
-6. Add durable learnings to `NOTES.md` (stable selectors, slow pages, a modal to dismiss), not run results.
+6. Add durable learnings to `knowledge/flows/<id>.md` (stable selectors, slow pages, a modal to
+   dismiss), not run results; one seen in a second flow moves to `knowledge/lessons.md` ("Knowledge").
+7. After the last flow: `qa-assist knowledge --check`, and act on it ("Knowledge").
 
 **Costly flows** (`paid` / `expensive` tags, long jobs, big uploads): build them cheaply. Every run that
 recreates the costly state spends the user's money or time, so:
@@ -246,11 +300,10 @@ recreates the costly state spends the user's money or time, so:
 ### Script template
 
 ```js
-import { flow, flowOptions, step, expect, env, fixture, upload, artifact, snap, note, skip, api } from "../lib/qa.js";
+import { flow, step, expect, env, fixture, upload, download, artifact, snap, note, skip, api } from "../lib/qa.mjs";
 // Not automated (judged on the screenshots): "the header shows the user's avatar, not initials"
 
-export const options = flowOptions({ timeout: "5m" });
-const report = fixture("../fixtures/report.pdf"); // files for upload: top level only
+const report = fixture("../fixtures/report.pdf"); // a file for upload, read once
 
 export default flow("User can sign in and sign out", async ({ page }) => {
   if (!env.has("TEST_EMAIL", "TEST_PASSWORD")) skip("TEST_EMAIL / TEST_PASSWORD not set");
@@ -266,7 +319,7 @@ export default flow("User can sign in and sign out", async ({ page }) => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(/\/dashboard/, { timeout: 15000 });
   }, { expect: "Dashboard with the user's name in the header, no error toast" });
-});
+}, { timeout: "5m" }); // this flow's time limit (default: the flow's `timeout:` front matter, else flowTimeout)
 ```
 
 Env names (`TEST_EMAIL` above) are examples: use the names from the app's env, as listed in the flow's
@@ -274,28 +327,30 @@ Env names (`TEST_EMAIL` above) are examples: use the names from the app's env, a
 
 Step titles start with the spec step's number (`"1. …"`), or `setup:` / `0.` for helper steps.
 
-Runtime API (`lib/qa.js`, k6 browser underneath; the page API is close to Playwright's):
+Runtime API (`lib/qa.mjs`; `page`, `context` and `expect` are Playwright's own):
 
 | Helper | Use |
 |---|---|
-| `flowOptions({ timeout })` | `export const options`; handles functional vs `--load` mode |
-| `flow(title, async ({ page, context, env, api }) => …)` | `export default`; one fresh browser context |
+| `flow(title, async ({ page, context, browser, env, api }) => …, { timeout, viewport })` | `export default`; one fresh browser context (with `baseURL`, so `page.goto("/login")` works too). `timeout`: `"5m"`, `"90s"` or ms |
 | `step(name, fn, { expect, screenshot, soft, skip })` | runs `fn`, then a masked screenshot written the moment the step ends (`screens/<flow>/NN-<step>.jpg`, `NN-<step>-FAILED.jpg` when it failed; the viewport, as a JPEG) + URL, title, visible text, console errors, failed requests. A throw fails the step and stops the flow (`soft: true` continues, except with `run --fail-fast`). `screenshot: "full"` (the whole page) or `false`. `skip: "<reason>"` records the step as skipped without running `fn` and the flow goes on (a reuse switch); `skip()` inside a step skips the whole flow |
-| `expect(locator).toBeVisible / toBeHidden / toHaveText / toContainText / toHaveValue / toHaveCount(n, { atLeast }) / toBeEnabled / toBeDisabled / not.*` | polling assertions (default 10 s, `{ timeout }`) |
-| `expect(page).toHaveURL(re) / toHaveTitle(re) / not.toHaveURL(re)` | |
-| `expect(value).toBe / toEqual / toBeTruthy / toContain / toMatch / toBeGreaterThan…` | plain values |
+| `expect(locator)…`, `expect(page)…`, `expect(value)…` | Playwright's `expect`: every web-first assertion (`toBeVisible`, `toHaveText`, `toHaveCount`, `toHaveURL`, `not.*`…; they retry, default 10 s, `{ timeout }`) and plain-value matcher. Not `toHaveScreenshot` / `toMatchAriaSnapshot` (they need Playwright's test runner) |
+| `expect.soft(…)` | a failure is recorded and the step goes on; the step then fails, but the flow continues (not with `run --fail-fast`) |
+| `expect.poll(async () => …).toBe(…)` | retry a function until its value matches (a job's status from `api.json`) |
 | `env.url(path)`, `env.get(name, fallback)`, `env.require(name)`, `env.has(...names)` | base URL + `.env.qa` values |
 | `skip(reason)` | stop the flow as skipped (missing key, feature off) — not a failure |
 | `snap(label)` | an extra screenshot mid-step (a menu, a toast) |
 | `note(text)` | a fact for the reviewer (created record id…) |
-| `fixture(path)` + `upload(page, "input[type=file]", file)` | file uploads (`fixture` at top level only) |
-| `artifact(name, url)` | the runner downloads a file the app produced (export, CSV) into the run dir with the browser's session |
-| `api.get / post / json(path)` | k6/http calls with the browser's cookies |
+| `fixture(path)` + `upload(page, target, files)` | file uploads: `target` is a CSS selector or a locator for the `<input type=file>`, `files` a `fixture()`, a path relative to the script, or a list (`setInputFiles` underneath) |
+| `download(name, async (page) => …)` | clicks something that makes the browser download a file, waits for it and saves it as `artifacts/<flow>/<name>`; returns that path |
+| `artifact(name, url)` | fetches a file the app produced (export, CSV) with the browser's cookies into `artifacts/<flow>/<name>`; returns the path, or undefined when the request failed (recorded; the step goes on) |
+| `api.get / post / put / patch / delete / json(path)` | HTTP calls on the browser context (`context.request`), sharing its cookies; responses are `{ status, ok, url, headers, body, json() }` |
 
-k6 browser notes: Chromium only; `locator.setInputFiles` doesn't exist (use `upload`); there are no
-download events (use `artifact`); `page.waitForURL`, `getByRole/Label/Text/TestId/Placeholder`,
-`locator.count/nth/first/filter/waitFor` all work. Password and key-like inputs (and `[data-qa-mask]`,
-plus `qa.config.json` `maskSelectors`) are blacked out before every screenshot.
+Playwright notes: Chromium only. The script runs under qa-assist's harness, not Playwright's test
+runner: no `test()`, fixtures or config file; the whole Playwright page and locator API works.
+A flow that failed (a soft failure included) keeps its trace in the run dir, `traces/<flow>.zip`:
+`npx playwright show-trace <run>/traces/<flow>.zip` shows every action with the DOM, network and
+console at that moment, grouped by step. Password and key-like inputs (and `[data-qa-mask]`, plus
+`qa.config.json` `maskSelectors`) are blacked out before every screenshot.
 
 ## D. Running QA ("run QA", "start QA" once set up, "QA this branch")
 
@@ -308,7 +363,8 @@ never changes a result.
 1. `qa-assist doctor`. Fix setup problems yourself (section A). If something only the user can do is
    missing (a key, a manual sign-in), don't stop: the flows that need it are skipped; say so in the reply.
 2. Don't build anything. `qa-assist run` goes ahead with the built (`ok`) flows and skips the rest:
-   `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as `spec changed, rebuild`.
+   `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as `spec changed, rebuild`,
+   `legacy-k6` as `k6 script, rebuild for Playwright`.
    They are listed at the end of the run and the report (`Not built: <ids>. Say "build scripts" to build
    them.`); they don't fail the run (in CI, `--strict` makes them fail the gate). If you want to add a
    new flow they haven't seen, draft it and list it in the report for approval; don't hold the run for
@@ -325,7 +381,7 @@ never changes a result.
    usage/config · `3` the app didn't come up (read `app-start.log` in the run dir; fix the config if
    that's the cause and rerun, else report and stop).
 5. **One run is the result.** Diagnose every failed or errored flow from its evidence (the FAILED
-   screenshot, the k6 error, the step's notes, `app.log`, the app source), as in section C step 5, but
+   screenshot, the error, the step's notes, `app.log`, the trace in `traces/<flow>.zip`, the app source), as in section C step 5, but
    don't fix anything: each failure is one of
    - **failed because of the app**: a finding, with the screenshot and error as evidence;
    - **the script's fault** (the app changed, a selector out of date, a wrong assumption): `test-bug`,
@@ -340,7 +396,9 @@ never changes a result.
 6. **Leave things as you found them.** A flow that changes a setting or creates data ends with a step
    that puts it back where the flow allows (switch the language back, delete the record it made). The CLI
    stops an app it started and leaves an app that was already running alone.
-7. **Judge** with `<run>/review.md` as your worksheet. For **every step**:
+7. **Judge** with `<run>/review.md` as your worksheet. First `qa-assist recall <the flows that ran>`
+   ("QA this branch": `qa-assist recall --changed`): known bugs, decisions and notes tell you what is
+   new. For **every step**:
    - open its screenshot with your image-viewing tool (and any extra snaps);
    - compare it with the step's `expect`, the flow's "What good looks like" and "Watch for";
    - also look for what nobody asked about: overlapping or clipped text, broken images, raw keys like
@@ -348,6 +406,11 @@ never changes a result.
      wrong language, obviously wrong numbers;
    - read its console errors and failed requests (`results.json` has full details and `text`, the
      page's visible text);
+   - read its **accessibility violations** (axe-core, `checks.a11y`) and **budget breaches**
+     (`budgets`: console errors, failed requests, LCP, CLS; the step where the worst value was seen).
+     `review.md` lists both. Triage them like console errors: a real barrier is a finding with
+     category `accessibility`, a slow or shifting page one with category `performance`; noise gets a
+     line in the summary, not a finding. In `fail` mode they fail the gate like a failed check.
    - **intent review** (every passed flow): walk its step screenshots in order beside the spec steps
      (the table at the top of the flow in `review.md`) and confirm the journey is the one the spec
      describes: the right page, the right data, the choice the spec names, the result it asks for.
@@ -360,10 +423,16 @@ never changes a result.
    docker, network, missing key), or `flaky` (the evidence points to timing, not the app; say why).
 9. Write `<run>/judgments.json` (format below) and run `qa-assist report <run dir>` until it prints no
    errors. Then fix its warnings: every failed step needs a finding, and every step needs a verdict.
+   It updates the bug ledger and prints `bug ledger: n new · n recurring · n regressed · n fixed since
+   last run`: fill `## Repro` and `## Root cause` in the files of the **new** bugs ("Knowledge").
+   Findings an active decision matches move to "Accepted by decisions" and don't count.
 10. Write `<run>/report.md` (template below): the same content in Markdown, short enough for a PR comment.
-11. Reply to the user with: the verdict, the gate (`x/y` checks passed), the top 3 findings, flows skipped
-    and why, the flows that need a rebuild, choices you made on your own that they should know about (one
-    line), and the absolute path of `<run>/report.html`. When flows were skipped as unbuilt, end with the
+    Then run `qa-assist report <run dir>` once more: it adds the bug ledger block (with "Fixed since
+    last run") and the decisions block above the `Full report:` line.
+11. Reply to the user with: the verdict, the gate (`x/y` checks passed), the top 3 findings, the ledger
+    line (new / recurring / regressed / fixed), flows skipped and why, the flows that need a rebuild,
+    decisions you recorded since the last report, choices you made on your own that they should know
+    about (one line), and the absolute path of `<run>/report.html`. When flows were skipped as unbuilt, end with the
     line `qa-assist run` printed: `Not built: <ids>. Say "build scripts" to build them.` Nothing else, and
     no closing question.
 
@@ -413,6 +482,11 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
   `console`.
 - `evidence`: paths relative to the run dir (screenshots, `app.log`, artifacts). Merge duplicates: one
   finding for "avatar 404 on every page", listing the flows in `detail`.
+- Keep a finding's `title`, `flow` and `category` the same from run to run: the ledger matches a bug
+  across runs by a fingerprint of them (for a failed check, of the step and its error instead of the
+  title), so a reworded title shows up as a new bug.
+- `suppressed` and `decision` on a finding are written by `qa-assist report` (the decision that matched
+  it). Don't write them yourself; a finding with `suppressed` doesn't count toward the verdict.
 
 ### report.md template
 
@@ -421,10 +495,13 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
 
 <summary from judgments.json>
 
-**Gate:** x/y scripted checks passed · **Findings:** n blocker, n major, n minor · **Vs last run:** n new, n fixed
+**Gate:** x/y scripted checks passed · **Findings:** n blocker, n major, n minor · **Bugs:** n new, n recurring, n regressed, n fixed since last run
 
 ## Findings
-1. **[Blocker] <title>** (<flow> › step <n>, <category>, <how found>): one or two sentences. `<evidence path>`
+1. **[Blocker] <title>** (new | recurring ×n | regressed · <flow> › step <n>, <category>, <how found>): one or two sentences. `<evidence path>` `knowledge/bugs/<id>.md`
+
+## Decisions recorded
+- <decision id> (<kind>): <the user's reason>   ← only those recorded since the last report
 
 ## Needs rebuild
 - <flow>: <why the script, not the app, is wrong>
@@ -432,7 +509,25 @@ running `qa-assist report <run dir>`; no need to rerun the flows.
 ## Not tested / caveats
 - <flows skipped and why, steps not viewed, flaky>
 
+<!-- `qa-assist report` puts the bug ledger block (statuses, "Fixed since last run") and the decisions
+     block ("Accepted by decisions", "Decisions to review") here, above the Full report line -->
+
 Full report: <run dir>/report.html
 
 Not built: <ids>. Say "build scripts" to build them.   ← only when the run skipped unbuilt flows
 ```
+
+## E. Crawl ("crawl", "check every page")
+
+`qa-assist crawl` visits every page it can reach from the start page (same-origin links, breadth-first,
+signed out), one step per page with a screenshot and the usual evidence, plus the accessibility checks
+and budgets. No scripts needed. Run it once at setup (section 0), and later only when the user asks.
+
+1. `qa-assist crawl` (`--start /docs`, `--depth`, `--max-pages`, `--include` / `--exclude <regex>` when
+   the user scoped it; `qa.config.json` `crawl` holds the defaults). It never logs in. `--exclude`
+   replaces the default logout/delete exclude, so keep those in yours. Exit codes as for `run`.
+2. The gate fails on a broken link (a page that answers >= 400 or doesn't load) and on an uncaught page
+   error. Console errors and failed sub-requests are listed, not gated.
+3. Judge it like a run (section D, steps 7-11) with `review.md`: every page is a step; a spec-less crawl
+   needs no `matches_spec`. `results.json` → `crawl` lists the pages, broken links (with the page that
+   links to them), external links and skipped ones.

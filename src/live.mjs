@@ -1,10 +1,10 @@
 // Live view of a run while it happens, and the commands that use it.
-//   <runDir>/live.jsonl   one event per line, appended as k6 logs them (secrets scrubbed)
+//   <runDir>/live.jsonl   one event per line, appended as the harness prints them (secrets scrubbed)
 //   <runDir>/live.md      current state: flow, step, elapsed, last failure, newest screenshot
 //   <runDir>/runner.pid   the `qa-assist run` process
-//   <runDir>/k6.pid       {"pid", "flow"} of the k6 process running now (gone between flows)
-//   <runDir>/stop.json    written by `qa-assist stop`, read by the runner when k6 exits
-// `qa-assist watch` prints live.md and follows live.jsonl; `qa-assist stop` ends the running k6.
+//   <runDir>/flow.pid     {"pid", "flow"} of the harness process running now (gone between flows)
+//   <runDir>/stop.json    written by `qa-assist stop`, read by the runner when the harness exits
+// `qa-assist watch` prints live.md and follows live.jsonl; `qa-assist stop` ends the running flow.
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveRunDir } from "./report.mjs";
@@ -14,7 +14,7 @@ import { c, parseArgs } from "./util.mjs";
 export const LIVE_JSONL = "live.jsonl";
 export const LIVE_MD = "live.md";
 export const RUNNER_PID = "runner.pid";
-export const K6_PID = "k6.pid";
+export const FLOW_PID = "flow.pid";
 export const STOP_FILE = "stop.json";
 
 const sec = (ms) => `${((ms ?? 0) / 1000).toFixed(1)}s`;
@@ -71,10 +71,9 @@ export class LiveLog {
     this.writeMd();
   }
 
-  /** One QA_EVENT from the k6 log, as soon as it is written. */
+  /** One QA_EVENT from the harness, as soon as it is printed. */
   event(raw) {
     const ev = { ...raw };
-    delete ev.__secretHeaders; // artifact cookies: never written anywhere
     if (ev.type === "step") ev.type = ev.status === "skipped" ? "skip" : "step-end";
     const f = this.state.flow;
     if (ev.type === "step-start" && f) f.step = { index: ev.index, name: ev.name, startedAt: Date.now() };
@@ -178,18 +177,13 @@ export function lineTail(file, { from = 0 } = {}) {
   };
 }
 
-/** A QA_EVENT payload from one line of k6's JSON log, or null. */
+/** The QA_EVENT payload of one line of the harness's stdout (`QA_EVENT {json}`), or null. */
 export function qaEventFromLogLine(line) {
-  let rec;
+  const s = String(line ?? "").replace(/\r$/, "");
+  if (!s.startsWith("QA_EVENT ")) return null;
   try {
-    rec = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  const msg = String(rec?.msg ?? "");
-  if (!msg.startsWith("QA_EVENT ")) return null;
-  try {
-    return JSON.parse(msg.slice(9));
+    const ev = JSON.parse(s.slice(9));
+    return ev && typeof ev === "object" && !Array.isArray(ev) ? ev : null;
   } catch {
     return null;
   }
@@ -221,7 +215,7 @@ export function runState(runDir) {
   return pidAlive(Number(readText(path.join(runDir, RUNNER_PID)))) ? "running" : "interrupted";
 }
 
-/** Signal a whole process group (k6 runs in its own), falling back to the single process. */
+/** Signal a whole process group (the harness runs in its own), falling back to the single process. */
 export function killTree(pid, signal) {
   try {
     process.kill(-pid, signal);
@@ -355,7 +349,7 @@ function finish(state, runDir, quiet) {
 
 export const STOP_HELP = `qa-assist stop [run-dir|latest] [--all]
 
-Stop the flow that is running now: k6 and its browser get SIGINT, then SIGTERM, then SIGKILL.
+Stop the flow that is running now: the harness and its browser get SIGINT, then SIGTERM, then SIGKILL.
 The flow is recorded as "stopped" (not failed); flows that list it in \`after\` are skipped and
 the rest of the run carries on. --all: also skip every flow that hasn't started yet.
 
@@ -370,8 +364,8 @@ export async function cmdStop(argv) {
     console.log(`nothing to stop: the run is ${state} (${runDir})`);
     return 1;
   }
-  const k6 = safeJson(readText(path.join(runDir, K6_PID)) ?? "");
-  if (!k6?.pid || !pidAlive(k6.pid)) {
+  const running = safeJson(readText(path.join(runDir, FLOW_PID)) ?? "");
+  if (!running?.pid || !pidAlive(running.pid)) {
     if (!args.all) {
       console.log("no flow is running right now (the runner is between flows); try again, or use --all to end the run");
       return 1;
@@ -380,17 +374,17 @@ export async function cmdStop(argv) {
     console.log("stopping the run before its next flow");
     return 0;
   }
-  writeFileSync(path.join(runDir, STOP_FILE), JSON.stringify({ flow: k6.flow, all: !!args.all, at: new Date().toISOString() }));
-  // SIGINT first: k6 aborts the iteration and closes its browser itself. Then the whole group.
-  killTree(k6.pid, "SIGINT");
-  if (!(await waitUntil(() => !groupAlive(k6.pid), 5000))) {
-    killTree(k6.pid, "SIGTERM");
-    if (!(await waitUntil(() => !groupAlive(k6.pid), 5000))) killTree(k6.pid, "SIGKILL");
+  writeFileSync(path.join(runDir, STOP_FILE), JSON.stringify({ flow: running.flow, all: !!args.all, at: new Date().toISOString() }));
+  // SIGINT first to the whole group (harness and browser; Playwright closes its browser on SIGINT), then harder.
+  killTree(running.pid, "SIGINT");
+  if (!(await waitUntil(() => !groupAlive(running.pid), 5000))) {
+    killTree(running.pid, "SIGTERM");
+    if (!(await waitUntil(() => !groupAlive(running.pid), 5000))) killTree(running.pid, "SIGKILL");
   }
   // Wait for the runner to record the flow, so `watch`/results show it right after we return.
   const jsonl = path.join(runDir, LIVE_JSONL);
-  await waitUntil(() => (readText(jsonl) ?? "").split("\n").some((l) => l.includes('"type":"flow-result"') && l.includes(`"flow":${JSON.stringify(k6.flow)}`)), 15_000, 200);
-  console.log(`stopped ${k6.flow}${args.all ? "; the rest of the run is skipped" : ""} (${runDir})`);
+  await waitUntil(() => (readText(jsonl) ?? "").split("\n").some((l) => l.includes('"type":"flow-result"') && l.includes(`"flow":${JSON.stringify(running.flow)}`)), 15_000, 200);
+  console.log(`stopped ${running.flow}${args.all ? "; the rest of the run is skipped" : ""} (${runDir})`);
   return 0;
 }
 
@@ -413,16 +407,16 @@ export function stopAllRequested(runDir) {
   return !!safeJson(readText(path.join(runDir, STOP_FILE)) ?? "")?.all;
 }
 
-export function writeK6Pid(runDir, pid, flow) {
-  writeFileSync(path.join(runDir, K6_PID), JSON.stringify({ pid, flow, startedAt: new Date().toISOString() }));
+export function writeFlowPid(runDir, pid, flow) {
+  writeFileSync(path.join(runDir, FLOW_PID), JSON.stringify({ pid, flow, startedAt: new Date().toISOString() }));
 }
-export function clearK6Pid(runDir) {
+export function clearFlowPid(runDir) {
   try {
-    unlinkSync(path.join(runDir, K6_PID));
+    unlinkSync(path.join(runDir, FLOW_PID));
   } catch {}
 }
 export function clearRunFiles(runDir) {
-  for (const f of [K6_PID, STOP_FILE, RUNNER_PID]) {
+  for (const f of [FLOW_PID, STOP_FILE, RUNNER_PID]) {
     try {
       unlinkSync(path.join(runDir, f));
     } catch {}

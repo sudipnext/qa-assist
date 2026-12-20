@@ -1,6 +1,5 @@
 // qa-assist flow: login spec:6c4af0f9a754
-import { flow, flowOptions, step, expect, env, artifact, note, skip } from "../lib/qa.js";
-export const options = flowOptions({ timeout: "2m" });
+import { flow, step, expect, env, artifact, note, skip } from "../lib/qa.mjs";
 export default flow("User signs in, exports data and signs out", async ({ page }) => {
   if (!env.has("QA_USER", "QA_PASSWORD")) skip("QA_USER / QA_PASSWORD not set");
   await step("1. Open sign-in", async () => {
@@ -23,4 +22,4 @@ export default flow("User signs in, exports data and signs out", async ({ page }
     await Promise.all([page.waitForURL(env.url("/")), page.locator("#logout").click()]);
     await expect(page.getByRole("heading", { name: "Welcome to Tinyapp" })).toBeVisible();
   }, { expect: "Back on the home page" });
-});
+}, { timeout: "2m" });

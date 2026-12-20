@@ -1,7 +1,7 @@
 {
   "name": "qa-assist",
-  "version": "0.5.0",
-  "description": "Scripted browser QA with k6, judged by your coding agent (Claude Code, Codex, Hermes). You write what to test; the agent writes the k6 scripts, runs them, reviews the screenshots and writes the report.",
+  "version": "0.6.0",
+  "description": "Scripted browser QA with Playwright, judged by your coding agent (Claude Code, Codex, Hermes). You write what to test; the agent writes the flow scripts, runs them, reviews the screenshots and writes the report.",
   "type": "module",
   "bin": {
     "qa-assist": "bin/qa-assist.mjs"
@@ -24,7 +24,7 @@
   },
   "keywords": [
     "qa",
-    "k6",
+    "playwright",
     "browser-testing",
     "e2e",
     "ai-agent",
@@ -40,5 +40,9 @@
   "homepage": "https://github.com/sudipnext/qa-assist#readme",
   "bugs": {
     "url": "https://github.com/sudipnext/qa-assist/issues"
+  },
+  "dependencies": {
+    "@playwright/test": "1.66.1",
+    "axe-core": "4.14.1"
   }
 }

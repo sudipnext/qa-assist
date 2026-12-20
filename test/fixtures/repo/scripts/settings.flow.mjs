@@ -1,6 +1,5 @@
 // qa-assist flow: settings spec:2c8d44996b9d
-import { flow, flowOptions, step, expect, env } from "../lib/qa.js";
-export const options = flowOptions({ timeout: "1m" });
+import { flow, step, expect, env } from "../lib/qa.mjs";
 export default flow("User can open settings", async ({ page }) => {
   await step("1. Sign in", async () => {
     await page.goto(env.url("/login"));
@@ -12,4 +11,4 @@ export default flow("User can open settings", async ({ page }) => {
     await page.goto(env.url("/settings"));
     await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible({ timeout: 3000 });
   }, { expect: "A Settings heading" });
-});
+}, { timeout: "1m" });

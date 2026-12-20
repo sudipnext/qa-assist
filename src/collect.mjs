@@ -1,18 +1,22 @@
-// Turn raw flow results (k6 events) into the run dir's machine outputs:
+// Turn raw flow results (harness events) into the run dir's machine outputs:
 //   results.json  facts for the agent and the report (schema below is a contract; don't rename fields)
 //   summary.md    short human/agent overview
 //   review.md     the agent's judging worksheet (one entry per step)
 //   report.html   the visual report (scripted results only until the agent adds judgments.json)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { buildReport, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
+import { buildReport, crawlLine, crawlProblems, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
+import { budgetText, evaluateBudgets } from "./budgets.mjs";
 
-export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [] }) {
-  const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
+/** `crawl` (qa-assist crawl only): { settings, pages, brokenLinks, external, skipped }, kept as results.crawl. */
+export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [], crawl = null }) {
+  const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests, run.budgets));
   // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
   const unbuilt = (run.notBuilt ?? []).length;
-  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0);
+  const checks = gateChecks(run, outFlows);
+  const checksFailed = Object.values(checks).some((x) => x.failed);
+  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0) || checksFailed;
   const stopped = outFlows.filter((f) => f.status === "stopped").length;
   const gate = {
     // stopped: no check failed, but a flow was cut short by `qa-assist stop`, so nothing is proven.
@@ -25,6 +29,10 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
     strict: !!strict,
     stopped,
     appFailed: !!appFailed,
+    // Automatic checks (qa.config.json `checks`): one counter each, plus { mode, count, failed } per check.
+    a11y: checks.a11y.count,
+    budgets: checks.budgets.count,
+    checks,
   };
   const prev = run.previousRun ? readJson(path.join(runDir, "..", run.previousRun, "results.json")) : null;
   const results = {
@@ -35,7 +43,9 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
     notRun,
     network: aggregateNetwork(outFlows),
     console: aggregateConsole(outFlows),
+    a11y: aggregateA11y(outFlows),
     diff: prev ? diffRuns(prev, outFlows) : null,
+    ...(crawl ? { crawl } : {}),
   };
   writeFileSync(path.join(runDir, "results.json"), JSON.stringify(results, null, 2));
   writeFileSync(path.join(runDir, "summary.md"), summaryMd(results));
@@ -44,7 +54,86 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
   return results;
 }
 
-function shapeFlow(r, runDir, ignoreRequests) {
+/**
+ * The automatic checks the gate counts. Each has a mode from qa.config.json `checks` ("warn": counted
+ * and listed; "fail": a count above 0 fails the gate; "off": not run) and counts what it found.
+ * A check whose items carry their own mode (budgets) also counts `failing`: the items that fail the gate.
+ */
+export const GATE_CHECKS = [
+  { key: "a11y", label: "a11y violation", mode: (run) => run.checks?.a11y ?? "off", count: (flows) => flows.reduce((n, f) => n + (f.a11y?.length ?? 0), 0) },
+  {
+    key: "budgets",
+    label: "budget breach",
+    // Per budget and per flow: "fail" when any budget checked runs in fail mode, "off" when none was checked.
+    mode: (run, flows) => {
+      const all = flows.flatMap((f) => f.budgets ?? []);
+      return all.some((b) => b.mode === "fail") ? "fail" : all.length ? "warn" : "off";
+    },
+    count: (flows) => breaches(flows).length,
+    failing: (flows) => breaches(flows).filter((b) => b.mode === "fail").length,
+  },
+];
+const breaches = (flows) => flows.flatMap((f) => (f.budgets ?? []).filter((b) => b.breached));
+
+/** { a11y: { mode, count, failed }, budgets: { mode, count, failing, failed } } for a run's flows. */
+export function gateChecks(run, flows) {
+  return Object.fromEntries(
+    GATE_CHECKS.map((ch) => {
+      const mode = ch.mode(run, flows);
+      const count = mode === "off" ? 0 : ch.count(flows);
+      if (!ch.failing) return [ch.key, { mode, count, failed: mode === "fail" && count > 0 }];
+      const failing = mode === "off" ? 0 : ch.failing(flows);
+      return [ch.key, { mode, count, failing, failed: failing > 0 }];
+    }),
+  );
+}
+
+/**
+ * A flow's accessibility violations, each rule once with the first step it appeared in (the runtime
+ * already left out a rule + element an earlier step reported): { id, impact, help, helpUrl, step,
+ * steps, nodes, targets }.
+ */
+export function flowA11y(steps) {
+  const map = new Map();
+  for (const s of steps)
+    for (const v of s.a11y ?? []) {
+      const e = map.get(v.id);
+      if (!e) {
+        map.set(v.id, { id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, step: s.index, steps: [s.index], nodes: v.nodes ?? v.targets.length, targets: [...v.targets] });
+        continue;
+      }
+      if (IMPACT_ORDER.indexOf(v.impact) > IMPACT_ORDER.indexOf(e.impact)) e.impact = v.impact;
+      if (!e.steps.includes(s.index)) e.steps.push(s.index);
+      e.nodes += v.nodes ?? v.targets.length;
+      for (const t of v.targets) if (e.targets.length < 5 && !e.targets.includes(t)) e.targets.push(t);
+    }
+  return [...map.values()].sort((a, b) => IMPACT_ORDER.indexOf(b.impact) - IMPACT_ORDER.indexOf(a.impact) || a.step - b.step);
+}
+const IMPACT_ORDER = ["minor", "moderate", "serious", "critical"];
+
+/** Accessibility rules broken across the run: { id, impact, help, helpUrl, count, where: ["flow#step"] }. */
+function aggregateA11y(flows) {
+  const map = new Map();
+  for (const f of flows)
+    for (const v of f.a11y ?? []) {
+      const e = map.get(v.id) ?? { id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, count: 0, where: [] };
+      if (IMPACT_ORDER.indexOf(v.impact) > IMPACT_ORDER.indexOf(e.impact)) e.impact = v.impact;
+      e.count += v.nodes;
+      if (e.where.length < 10) e.where.push(`${f.id}#${v.step}`);
+      map.set(v.id, e);
+    }
+  return [...map.values()].sort((a, b) => IMPACT_ORDER.indexOf(b.impact) - IMPACT_ORDER.indexOf(a.impact) || b.count - a.count);
+}
+
+/** "LCP 3612 ms > 2500 ms (fail: fails the gate), worst at step 2 \"open help\"" */
+function budgetLine(f, b) {
+  const s = b.step != null ? f.steps.find((x) => x.index === b.step) : null;
+  return `${budgetText(b)} (${b.mode === "fail" ? "fail: fails the gate" : b.mode})${s ? `, worst at step ${s.index} "${s.name}"` : ""}`;
+}
+
+const a11yLine = (v) => `${v.id} (${v.impact}, ${v.nodes} element${v.nodes === 1 ? "" : "s"}): ${v.help}`;
+
+function shapeFlow(r, runDir, ignoreRequests, runBudgets) {
   const keep = (q) => !ignoreRequests.some((p) => String(q.url).includes(p));
   const steps = [];
   for (const e of r.events) {
@@ -64,6 +153,11 @@ function shapeFlow(r, runDir, ignoreRequests) {
         text: e.text,
         console: e.console ?? [],
         failedRequests: (e.failedRequests ?? []).filter(keep),
+        // axe-core violations new in this step (absent when the check didn't run for it).
+        // Web vitals of the step's page: { lcp (ms, null if nothing painted), cls }.
+        ...(e.vitals ? { vitals: e.vitals } : {}),
+        ...(e.a11y ? { a11y: e.a11y } : {}),
+        ...(e.a11yError ? { a11yError: e.a11yError } : {}),
         snaps: [],
         notes: [],
       });
@@ -90,11 +184,15 @@ function shapeFlow(r, runDir, ignoreRequests) {
     error: r.error,
     ms: r.ms,
     steps,
+    a11y: flowA11y(steps),
+    // Each budget checked: { name, max, actual, mode, breached, step (where the max happened) }.
+    budgets: evaluateBudgets(r.budgets ?? runBudgets, steps),
     trace: traceRows(r.specSteps ?? [], steps, r.status),
     errorScreenshot: flowErrorShot,
     artifacts: r.artifacts,
-    k6: r.k6,
-    load: r.load,
+    // Playwright trace of a failed flow (or one with failed steps): `npx playwright show-trace <run>/<traceZip>`.
+    traceZip: r.traceZip,
+    harness: r.harness,
   };
 }
 
@@ -187,10 +285,10 @@ const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, "
 function summaryMd(r) {
   const L = [];
   const { run, gate } = r;
-  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : `# QA run ${run.id}`);
+  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : run.kind === "crawl" ? `# Crawl run ${run.id}` : `# QA run ${run.id}`);
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
-  L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
+  L.push(`- Base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.engine ?? "playwright"}`);
   L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gateCounts(gate)}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
   if (Object.keys(run.env ?? {}).length) L.push(`- Env (--env): ${Object.entries(run.env).map(([k, v]) => `\`${k}=${v}\``).join(" ")}`);
@@ -202,6 +300,18 @@ function summaryMd(r) {
   L.push("|---|---|---|---|---|");
   for (const f of r.flows)
     L.push(`| ${f.id} | ${f.status} | ${f.steps.filter((s) => s.status === "passed").length}/${f.steps.length} | ${sec(f.ms)} | ${cell(f.error?.split("\n")[0]?.slice(0, 160))} |`);
+  const a11yMode = gate.checks?.a11y?.mode ?? "off";
+  if (a11yMode !== "off") {
+    L.push("", `## Accessibility (${a11yMode}${a11yMode === "fail" ? ": violations fail the gate" : ": listed, the gate ignores them"}; impact ${run.checks?.a11yImpact ?? "serious"} and up)`, "");
+    for (const f of r.flows.filter((f) => f.steps.length)) L.push(`- ${f.id}: ${f.a11y.length ? `${f.a11y.length} violation${f.a11y.length === 1 ? "" : "s"}: ${f.a11y.map((v) => `${v.id} (${v.impact}, step ${v.step})`).join(", ")}` : "none"}`);
+  }
+  const bm = gate.checks?.budgets;
+  if (bm && bm.mode !== "off") {
+    L.push("", "## Budgets (warn: listed, the gate ignores them; fail: a breach fails the gate)", "");
+    const lines = r.flows.flatMap((f) => f.budgets.filter((b) => b.breached).map((b) => `- ${f.id}: ${budgetLine(f, b)}`));
+    L.push(...(lines.length ? lines : ["- none breached"]));
+  }
+  if (r.crawl) L.push("", ...crawlMd(r.crawl));
   const traced = r.flows.filter((f) => f.trace?.length && f.status !== "skipped");
   if (traced.length) {
     L.push("", "## Spec steps", "", "Each numbered step of the flow spec beside the script step that did it.");
@@ -226,15 +336,6 @@ function summaryMd(r) {
     L.push("", "## Console errors");
     for (const m of r.console.slice(0, 20)) L.push(`- ×${m.count} \`${m.text.replace(/`/g, "'")}\` (${m.where.join(", ")})`);
   }
-  const loads = r.flows.filter((f) => f.load);
-  if (loads.length) {
-    L.push("", "## Load", "", "| Flow | VUs | Iterations | LCP p75 | CLS p75 | INP p75 | Checks |", "|---|---|---|---|---|---|---|");
-    const v = (x, unit = "ms") => (x == null ? "–" : unit === "ms" ? `${Math.round(x)} ms` : x.toFixed(3));
-    for (const f of loads) {
-      const l = f.load ?? {};
-      L.push(`| ${f.id} | ${l.vus ?? "–"} | ${l.iterations ?? "–"} | ${v(l.LCP?.p75)} | ${v(l.CLS?.p75, "")} | ${v(l.INP?.p75)} | ${l.checks ? `${Math.round(l.checks.rate * 100)}%` : "–"} |`);
-    }
-  }
   const nb = notBuiltLine(run);
   if (nb) L.push("", nb);
   L.push("");
@@ -250,22 +351,44 @@ function reviewMd(r) {
   L.push("in `judgments.json` (format: qa-assist/AGENTS.md), then run `qa-assist report`. Failed scripted checks");
   L.push("are facts: triage them, never mark them as passing.");
   L.push("");
-  L.push("**Intent review** (every passed flow): walk its step screenshots in order beside the spec steps in");
-  L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
-  L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
-  L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
-  L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
-  L.push("`qa-assist report` refuses a pass with any \"no\".");
-  L.push("");
-  L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
-  L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
-  L.push("followed by a new run.");
+  if (r.run.kind === "crawl") {
+    L.push("**Crawl run**: one step per page, no flow spec, so there's no intent review (no `matches_spec`).");
+    L.push("Judge each page's screenshot against its `expect` (the page renders its content, no error page,");
+    L.push("blank screen or broken layout), and triage the broken links, uncaught errors, console errors and");
+    L.push("failed requests in the crawl table below.");
+    L.push("", ...crawlMd(r.crawl ?? { pages: [], brokenLinks: [], external: [], skipped: [] }));
+  } else {
+    L.push("**Intent review** (every passed flow): walk its step screenshots in order beside the spec steps in");
+    L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
+    L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
+    L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
+    L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
+    L.push("`qa-assist report` refuses a pass with any \"no\".");
+    L.push("");
+    L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
+    L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
+    L.push("followed by a new run.");
+  }
   L.push("");
   L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
+  const am = r.gate.checks?.a11y;
+  if (am && am.mode !== "off")
+    L.push(
+      "",
+      `Accessibility (axe-core, \`checks.a11y: ${am.mode}\`): ${am.count} violation${am.count === 1 ? "" : "s"} at impact ${r.run.checks?.a11yImpact ?? "serious"} and up, listed under the step that first showed them. ${am.mode === "fail" ? "They fail the gate." : "They don't fail the gate."} Judge each: a real barrier is a finding (category \`accessibility\`).`,
+    );
+  const bc = r.gate.checks?.budgets;
+  if (bc && bc.mode !== "off")
+    L.push(
+      "",
+      `Budgets (console errors, failed requests, LCP, CLS): ${bc.count} breach${bc.count === 1 ? "" : "es"}${bc.failing ? `, ${bc.failing} in fail mode (they fail the gate)` : ""}, listed under the flow and at the step where the worst value happened. Judge each: a real slowdown, layout jump or error is a finding (category \`performance\`, \`console\` or \`network\`).`,
+    );
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
     if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
+    if (f.traceZip) L.push(`Playwright trace: \`${f.traceZip}\` (open it with \`npx playwright show-trace ${f.traceZip}\` from the run dir)`);
+    for (const b of (f.budgets ?? []).filter((b) => b.breached)) L.push(`- budget breached: ${budgetLine(f, b)}`);
     if (f.trace?.length && f.status !== "skipped") L.push("", ...traceTable(f));
     for (const s of f.steps) {
       const sp = typeof s.specStep === "number" ? f.trace?.find((t) => t.spec === s.specStep) : null;
@@ -282,8 +405,15 @@ function reviewMd(r) {
       if (errs.length) L.push(`- console errors (${errs.length}): ${errs.slice(0, 5).map((m) => `\`${m.text.slice(0, 160).replace(/`/g, "'")}\``).join("; ")}`);
       if (s.failedRequests.length) L.push(`- failed requests (${s.failedRequests.length}): ${s.failedRequests.slice(0, 5).map((q) => `${q.method} ${q.url.replace(/\?.*$/, "")} → ${q.status || q.error}`).join("; ")}`);
       for (const n of s.notes) L.push(`- note: ${n}`);
+      if (s.vitals) L.push(`- vitals: LCP ${s.vitals.lcp ?? "–"} ms · CLS ${s.vitals.cls}`);
+      for (const b of (f.budgets ?? []).filter((b) => b.breached && b.step === s.index)) L.push(`- budget breached, worst here: ${budgetText(b)} (${b.mode})`);
+      if (s.a11y?.length) {
+        L.push(`- accessibility (${s.a11y.length}, new in this step; judge them, category \`accessibility\`):`);
+        for (const v of s.a11y) L.push(`  - ${a11yLine(v)} · ${v.targets.map((t) => `\`${t.replace(/`/g, "'")}\``).join(", ")} · ${v.helpUrl}`);
+      }
+      if (s.a11yError) L.push(`- ${s.a11yError}`);
     }
-    for (const a of f.artifacts ?? []) L.push(`- artifact ${a.name}: ${a.path ? `\`${a.path}\` (${a.bytes} bytes${a.contentType ? `, ${a.contentType}` : ""})` : `download failed: ${a.error}`}`);
+    for (const a of f.artifacts ?? []) L.push(`- artifact ${a.name}: ${a.path ? `\`${a.path}\` (${a.bytes} bytes${a.contentType ? `, ${a.contentType}` : ""})` : `failed: ${a.error}`}`);
   }
   if (r.notRun.length) {
     L.push("", "## Not run (write or refresh these scripts)");
@@ -293,6 +423,26 @@ function reviewMd(r) {
   if (nb) L.push("", `${nb} (A QA run never builds them; list them in report.md with this line.)`);
   L.push("");
   return L.join("\n");
+}
+
+/** The crawl section of summary.md / review.md: a table of pages, then broken, external and skipped links. */
+function crawlMd(cr) {
+  const L = ["## Crawl", "", `${crawlLine(cr)}. Start ${cr.settings?.start ?? "/"}, depth ${cr.settings?.depth ?? "?"}, max ${cr.settings?.maxPages ?? "?"} pages.`, ""];
+  L.push("| # | Page | Status | From | Depth | Problems |", "|---|---|---|---|---|---|");
+  cr.pages.forEach((p, i) => L.push(`| ${i + 1} | ${cell(p.url)}${p.redirectedTo ? ` → ${cell(p.redirectedTo)}` : ""} | ${p.status ?? "–"} | ${cell(p.from ?? "start")} | ${p.depth} | ${cell(crawlProblems(p).join("; "))} |`));
+  if (cr.brokenLinks.length) {
+    L.push("", "### Broken links");
+    for (const b of cr.brokenLinks) L.push(`- ${b.url} → ${b.status || "didn't load"} (linked from ${b.from})`);
+  }
+  if (cr.external.length) {
+    L.push("", "### External links (not visited)");
+    for (const x of cr.external) L.push(`- ${x.url}${x.from ? ` (from ${x.from})` : ""}`);
+  }
+  if (cr.skipped.length) {
+    L.push("", "### Skipped");
+    for (const x of cr.skipped) L.push(`- ${x.url}: ${x.reason}${x.from ? ` (from ${x.from})` : ""}`);
+  }
+  return L;
 }
 
 function readJson(p) {

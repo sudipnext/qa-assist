@@ -1,32 +1,42 @@
 #!/usr/bin/env node
-// qa-assist: scripted browser QA with k6, judged by your coding agent.
+// qa-assist: scripted browser QA with Playwright, judged by your coding agent.
 import { cmdDoctor, cmdFlows, cmdInit, cmdInstallSkill, cmdNew, cmdStamp, cmdUpdate, cmdUpgrade } from "../src/commands.mjs";
+import { cmdCrawl } from "../src/crawl.mjs";
 import { cmdDiscover } from "../src/discover.mjs";
+import { cmdDecide, cmdDecisions } from "../src/decisions.mjs";
+import { cmdBugs } from "../src/knowledge.mjs";
+import { cmdKnowledge, cmdRecall } from "../src/recall.mjs";
 import { cmdReport } from "../src/report.mjs";
 import { cmdStop, cmdWatch } from "../src/live.mjs";
 import { cmdRun } from "../src/run.mjs";
 import { c, PKG, UsageError } from "../src/util.mjs";
 
-const HELP = `qa-assist ${PKG.version}: scripted browser QA with k6, judged by your coding agent
+const HELP = `qa-assist ${PKG.version}: scripted browser QA with Playwright, judged by your coding agent
 
 Usage: qa-assist <command> [options]   (each command takes --help)
 
   init            create qa-assist/ in this repo
   new <id>        new flow spec from the template
-  flows           list flows and whether their k6 script is ok / missing / stale
+  flows           list flows and their script state (ok / missing / stale / legacy-k6 …)
   stamp <id>      mark a script as written from the current flow spec
   discover        list local ports that answer HTTP (read-only; helps pick app.baseUrl)
-  doctor          check k6, browser, config, .env.qa, app, flows
+  doctor          check Playwright, browser, config, .env.qa, app, flows
   run             start the app, run the scripts, collect screenshots + evidence
+  crawl           start the app, visit every linked page: screenshots, broken links, errors
   watch [run]     what a run is doing now; --follow prints each step as it ends
   stop [run]      stop the flow that is running now (recorded as stopped, not failed)
-  report [run]    validate judgments.json and rebuild report.html
-  update          refresh the files qa-assist owns in this repo (lib/qa.js, AGENTS.md)
+  report [run]    validate judgments.json, rebuild report.html, update the bug ledger
+  bugs            list the bug ledger (qa-assist/knowledge/bugs): open, regressed, fixed…
+  decide <bug>    record a decision on a finding: intended, ignore, accept-until (knowledge/decisions)
+  decisions       list the decisions; expired ones are flagged
+  recall <flow>   a short brief from the knowledge store for a flow, --route, --files or --changed
+  knowledge       what the knowledge store holds; --check lists what to clean up
+  update          refresh the files qa-assist owns in this repo (lib/qa.mjs, AGENTS.md)
   upgrade         update the installed qa-assist itself (install.sh installs)
   install-skill   install the agent skill (Claude Code, Codex, Hermes)
 `;
 
-const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, run: cmdRun, watch: cmdWatch, stop: cmdStop, report: cmdReport, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
+const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, run: cmdRun, crawl: cmdCrawl, watch: cmdWatch, stop: cmdStop, report: cmdReport, bugs: cmdBugs, decide: cmdDecide, decisions: cmdDecisions, recall: cmdRecall, knowledge: cmdKnowledge, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {

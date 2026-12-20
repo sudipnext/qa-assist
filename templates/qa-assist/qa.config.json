@@ -16,7 +16,30 @@
       "height": 900
     },
     "executablePath": "",
-    "headed": false
+    "headed": false,
+    "trace": "on-failure"
+  },
+  "checks": {
+    "a11y": "warn",
+    "a11yImpact": "serious"
+  },
+  "budgets": {
+    "consoleErrors": {
+      "max": 0,
+      "mode": "warn"
+    },
+    "failedRequests": {
+      "max": 0,
+      "mode": "warn"
+    },
+    "lcpMs": {
+      "max": 2500,
+      "mode": "warn"
+    },
+    "cls": {
+      "max": 0.1,
+      "mode": "warn"
+    }
   },
   "maskSelectors": [],
   "ignoreRequests": [
@@ -24,8 +47,10 @@
   ],
   "redactEnv": [],
   "flowTimeout": "10m",
-  "load": {
-    "vus": 5,
-    "duration": "1m"
+  "knowledge": {
+    "recallLines": 150,
+    "recallLessons": 30,
+    "archiveAfterRuns": 10,
+    "lessonsMaxLines": 80
   }
 }

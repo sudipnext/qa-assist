@@ -5,8 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterBlocker, checkTrace, listFlows, orderFlows, parseDuration, parseFrontMatter, scriptSteps, specSteps, stampScript } from "../src/flows.mjs";
 import { restartPlan } from "../src/app.mjs";
-import { scrubDir } from "../src/scrub.mjs";
+import { readZip, scrubDir, scrubZip, writeZip } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
+import { fingerprint, fingerprintText, formatBug, normalizeText, parseBug, refreshEvidence } from "../src/knowledge.mjs";
 import { durationMs } from "../src/run.mjs";
 import { lineTail, qaEventFromLogLine, stepLine } from "../src/live.mjs";
 import { extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
@@ -34,13 +35,13 @@ test("flow states: missing, unstamped, ok, stale", () => {
   writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open");
   writeFileSync(path.join(qa, "flows", "b.md"), "---\nid: b\n---\n## Steps\n1. open");
   writeFileSync(path.join(qa, "flows", "_template.md"), "ignored");
-  writeFileSync(path.join(qa, "scripts", "a.k6.js"), 'export default async () => { await step("1. open", async () => {}); };\n');
+  writeFileSync(path.join(qa, "scripts", "a.flow.mjs"), 'export default async () => { await step("1. open", async () => {}); };\n');
   let flows = listFlows(qa);
   assert.deepEqual(flows.map((f) => [f.id, f.state]), [["a", "unstamped"], ["b", "missing-script"]]);
   stampScript(flows[0]);
   assert.equal(listFlows(qa)[0].state, "ok");
   stampScript(listFlows(qa)[0]); // idempotent: one header line
-  assert.equal(readFileSync(path.join(qa, "scripts", "a.k6.js"), "utf8").match(/qa-assist flow:/g).length, 1);
+  assert.equal(readFileSync(path.join(qa, "scripts", "a.flow.mjs"), "utf8").match(/qa-assist flow:/g).length, 1);
   writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open it");
   assert.equal(listFlows(qa)[0].state, "stale");
 });
@@ -64,6 +65,34 @@ test("scrub redacts secrets and token shapes", () => {
   assert.ok(!out.includes("hunter2") && !out.includes("sk-abc") && !out.includes("abcdefghijklmnopqrstuvwxyz"));
   assert.ok(out.includes("Bearer [REDACTED]"));
   assert.equal(r.files, 1);
+});
+
+test("scrub: secrets inside a trace zip are redacted; images untouched; the zip stays readable", () => {
+  const file = path.join(tmp(), "t.zip");
+  const pw = "p@ss w0rd!x";
+  writeFileSync(file, writeZip([
+    { name: "trace.trace", data: Buffer.from(JSON.stringify({ method: "fill", params: { value: pw } }) + "\n") },
+    { name: "trace.network", data: Buffer.from(`{"postData":"email=a%40b&password=${encodeURIComponent(pw)}"}`) },
+    { name: "resources/abc.dat", data: Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(`x${pw}y`)]) },
+    { name: "screencast/f.jpeg", data: Buffer.from(pw) },
+    { name: "clean.txt", data: Buffer.from("nothing here") },
+  ]));
+  assert.equal(scrubZip(file, [pw]).redactions, 3);
+  const byName = Object.fromEntries(readZip(readFileSync(file)).map((e) => [e.name, e.data]));
+  assert.equal(JSON.parse(byName["trace.trace"].toString()).params.value, "[REDACTED]");
+  assert.match(byName["trace.network"].toString(), /password=\[REDACTED\]"/);
+  assert.ok(byName["resources/abc.dat"].toString("latin1").endsWith("x[REDACTED]y"));
+  assert.equal(byName["screencast/f.jpeg"].toString(), pw, "images are left alone");
+  assert.equal(byName["clean.txt"].toString(), "nothing here");
+  // unzip(1) agrees the rewritten archive is valid (CRCs, offsets).
+  const unzip = spawnSync("unzip", ["-tq", file], { encoding: "utf8" });
+  if (!unzip.error) assert.equal(unzip.status, 0, unzip.stdout + unzip.stderr);
+  // Nothing to redact: the file is left as it was.
+  const before = readFileSync(file);
+  assert.equal(scrubZip(file, ["absent-secret"]).redactions, 0);
+  assert.ok(readFileSync(file).equals(before));
+  writeFileSync(file, "not a zip");
+  assert.throws(() => scrubZip(file, [pw]), /not a zip/);
 });
 
 test("judgments: refuses pass on a red gate, checks references", () => {
@@ -132,7 +161,7 @@ test("discover: page title", () => {
   assert.equal(extractTitle(`<title>${"x".repeat(200)}</title>`).length, 80);
 });
 
-test("headed: --headless > --headed > QA_HEADED > browser.headed; load is always headless", () => {
+test("headed: --headless > --headed > QA_HEADED > browser.headed", () => {
   const on = { browser: { headed: true } };
   const off = { browser: { headed: false } };
   assert.equal(resolveHeaded({ config: off, env: {} }), false);
@@ -145,7 +174,6 @@ test("headed: --headless > --headed > QA_HEADED > browser.headed; load is always
   assert.equal(resolveHeaded({ config: off, env: {}, envFile: { QA_HEADED: "true" } }), true);
   assert.equal(resolveHeaded({ config: off, env: { QA_HEADED: "0" }, envFile: { QA_HEADED: "1" } }), false); // shell wins
   assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "" } }), true); // empty: ignored
-  assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "1" }, args: { headed: true }, mode: "load" }), false);
 });
 
 test("config: browser.headed defaults to false, template sets it", () => {
@@ -321,17 +349,21 @@ test("judgments: a stopped run can't pass", () => {
 });
 
 test("live: tail returns whole lines only; QA_EVENT parsing; step lines", () => {
-  const f = path.join(tmp(), "k6.json.log");
+  const f = path.join(tmp(), "live.jsonl");
   const tail = lineTail(f);
   assert.deepEqual(tail.poll(), []); // file not there yet
-  writeFileSync(f, '{"msg":"a"}\n{"msg":"QA_EV');
-  assert.deepEqual(tail.poll(), ['{"msg":"a"}']);
-  writeFileSync(f, '{"msg":"a"}\n{"msg":"QA_EVENT {\\"type\\":\\"note\\"}"}\n{"msg":"tail"}');
+  writeFileSync(f, 'a\nQA_EV');
+  assert.deepEqual(tail.poll(), ["a"]);
+  writeFileSync(f, 'a\nQA_EVENT {"type":"note"}\ntail');
   const lines = tail.poll();
   assert.deepEqual(lines.map(qaEventFromLogLine), [{ type: "note" }]);
-  assert.deepEqual(tail.flush(), ['{"msg":"tail"}']);
-  assert.equal(qaEventFromLogLine('{"msg":"hello"}'), null);
-  assert.equal(qaEventFromLogLine("not json"), null);
+  assert.deepEqual(tail.flush(), ["tail"]);
+  // The harness prints plain `QA_EVENT {json}` lines on stdout; anything else is noise.
+  assert.deepEqual(qaEventFromLogLine('QA_EVENT {"type":"step","index":1}\r'), { type: "step", index: 1 });
+  assert.equal(qaEventFromLogLine('{"msg":"QA_EVENT {}"}'), null, "only plain stdout lines carry events");
+  assert.equal(qaEventFromLogLine("QA_EVENT not json"), null);
+  assert.equal(qaEventFromLogLine("QA_EVENT [1]"), null);
+  assert.equal(qaEventFromLogLine("hello"), null);
   assert.equal(stepLine({ index: 3, name: "open settings", status: "passed", ms: 2100 }, { color: false }), "  ✓ 03 open settings 2.1s");
   assert.equal(stepLine({ index: 5, name: "save", status: "failed", ms: 1000, error: "no button\nstack" }, { color: false }), "  ✗ 05 save 1.0s  no button");
 });
@@ -380,7 +412,7 @@ test("script steps: literal titles, comments ignored, dynamic titles flagged", (
   const src = `// qa-assist flow: x spec:none
 // Not automatable: "the layout feels calm" (step("9. not code"))
 /* step("8. also a comment") */
-import { step } from "../lib/qa.js";
+import { step } from "../lib/qa.mjs";
 await step("1. Open \\"home\\"", async () => { await page.goto("http://x//y"); });
 await step('2. Pick it', fn);
 await step(\`setup: seed\`, fn);
@@ -420,12 +452,12 @@ test("cli: stamp refuses scripts that don't follow the spec; flows shows drift",
   assert.equal(cli(["init", "--dir", repo]).status, 0);
   const qa = path.join(repo, "qa-assist");
   writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\n---\n## Steps\n1. Open the editor\n2. Pick English\n3. Generate\n");
-  const script = path.join(qa, "scripts", "deck.k6.js");
-  const body = (...titles) => `import { flow, step } from "../lib/qa.js";\nexport default flow("deck", async () => {\n${titles.map((t) => `  await step(${JSON.stringify(t)}, async () => {});`).join("\n")}\n});\n`;
+  const script = path.join(qa, "scripts", "deck.flow.mjs");
+  const body = (...titles) => `import { flow, step } from "../lib/qa.mjs";\nexport default flow("deck", async () => {\n${titles.map((t) => `  await step(${JSON.stringify(t)}, async () => {});`).join("\n")}\n});\n`;
   writeFileSync(script, body("1. Open the editor", "3. Generate", "3. Generate again", "check it"));
   const bad = cli(["stamp", "deck"]);
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
-  assert.match(bad.stderr, /deck: not stamped: scripts\/deck\.k6\.js doesn't follow flows\/deck\.md step by step/);
+  assert.match(bad.stderr, /deck: not stamped: scripts\/deck\.flow\.mjs doesn't follow flows\/deck\.md step by step/);
   assert.match(bad.stderr, /spec step 2 "Pick English" has no script step/);
   assert.match(bad.stderr, /spec step 3 is scripted 2 times/);
   assert.match(bad.stderr, /step "check it" has no spec step number/);
@@ -502,4 +534,75 @@ test("docs: build scripts first, then run QA on frozen scripts", () => {
   assert.match(help, /--strict/);
   assert.doesNotMatch(help, /--allow-unbuilt/);
   assert.match(help, /--only <one id>/);
+});
+
+test("docs: Playwright engine, k6 only in migration notes", () => {
+  const root = path.join(here, "..");
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qa-assist/README.md", "templates/qa-assist/flows/_template.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const gone of ["flowOptions", "--vus", "--duration 2m", "k6 browser", "__ENV", "grafana.com"]) assert.ok(!doc.includes(gone), `${rel}: ${gone}`);
+    assert.ok(doc.includes(".flow.mjs"), `${rel}: .flow.mjs`);
+  }
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    assert.ok(doc.includes("legacy-k6"), `${rel}: legacy-k6`);
+    assert.ok(doc.includes("show-trace"), `${rel}: show-trace`);
+  }
+  const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## 0\.6\.0$/m);
+  assert.ok(!changelog.includes("(unreleased)"));
+  assert.equal(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version, "0.6.0");
+  // 0.6 features are documented; NOTES.md only survives as a migration note.
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const want of ["qa-assist crawl", "qa-assist recall", "qa-assist decide", "knowledge --check", "accessibility"]) assert.ok(doc.includes(want), `${rel}: ${want}`);
+    for (const line of doc.split("\n").filter((l) => l.includes("NOTES.md"))) assert.match(line, /lessons\.md|leftover|moves `NOTES\.md` to$/, `${rel}: ${line}`);
+  }
+});
+
+test("bug fingerprints: ids, queries, numbers, timestamps and quotes don't change them", () => {
+  assert.equal(normalizeText(`Order "A1" failed at 2026-12-20T10:00:03.123Z (id 8f3a9c21-0b6e-4c55-9d2a-1f2e3d4c5b6a)`), "order a failed at (id )");
+  assert.equal(normalizeText("GET /api/decks/65f1c0ffee12ab34cd56ef78?page=2&t=1734 → 500"), normalizeText("GET /api/decks/65f1c0ffee12ab34cd56ef99?page=9 → 502"));
+  assert.equal(normalizeText("Toast 'Saved' at 10:42:07 PM"), normalizeText('Toast "Saved" at 9:01 am'));
+  assert.equal(normalizeText("Deck clx9k2m3n0000abcd not found"), normalizeText("Deck clz1q8w7e0000wxyz not found"));
+  assert.notEqual(normalizeText("Settings 404"), normalizeText("Profile 404"));
+
+  const results = { flows: [{ id: "settings", steps: [
+    { index: 2, name: "2. Open settings", specStep: 2, error: "expected element to be visible after 10000ms: locator 'text=Settings' (req 8f3a9c21-0b6e-4c55-9d2a-1f2e3d4c5b6a)\n  at step" },
+    { index: 3, name: "3. Save", specStep: 3, error: "expected element to be visible after 10000ms: locator 'text=Settings'" },
+  ] }] };
+  const check = (o) => ({ severity: "major", category: "product-bug", source: "check", flow: "settings", step: 2, title: "Settings 404", ...o });
+  // A failed check: the spec step and the assertion's first line, not the title.
+  assert.equal(fingerprintText(check(), results), "step 2: expected element to be visible after ms: locator text=settings (req )");
+  assert.equal(fingerprint(check(), results), fingerprint(check({ title: "Settings page is a 404" }), results));
+  const other = { flows: [{ id: "settings", steps: [{ ...results.flows[0].steps[0], error: "expected element to be visible after 15000ms: locator 'text=Settings' (req 0d1c2b3a-4f5e-4a6b-8c7d-9e8f7a6b5c4d)" }, results.flows[0].steps[1]] }] };
+  assert.equal(fingerprint(check(), results), fingerprint(check(), other), "different id and timeout: same bug");
+  assert.notEqual(fingerprint(check(), results), fingerprint(check({ step: 3 }), results), "another spec step: another bug");
+  assert.notEqual(fingerprint(check(), results), fingerprint(check({ category: "visual" }), results));
+  assert.notEqual(fingerprint(check(), results), fingerprint(check({ flow: "login", step: undefined }), results));
+  assert.match(fingerprint(check(), results), /^[0-9a-f]{12}$/);
+  // Agent findings: the title, normalized.
+  const agent = (title) => ({ severity: "minor", category: "visual", source: "agent", flow: "login", title });
+  assert.equal(fingerprint(agent("Avatar broken on /profile?id=42"), results), fingerprint(agent("avatar broken on /profile?id=77&tab=1"), results));
+  assert.equal(fingerprint(agent(`Deck "Q3 plan" shows id 65f1c0ffee12ab34cd56ef78`), results), fingerprint(agent(`Deck 'Q4 plan' shows id 0011aabbccddeeff00112233`), results));
+});
+
+test("bug files: front matter round trip; the body is kept and only Evidence is refreshed", () => {
+  const meta = { id: "0a1b2c3d4e5f", title: 'Pay "button" stays disabled: true', status: "open", severity: "major", category: "product-bug", flows: ["checkout", "cart"], firstSeen: { run: "20261220-100001-abc", date: "2026-12-20T10:00:01.000Z", sha: null }, lastSeen: { run: "r2", date: "2026-12-21T10:00:01.000Z", sha: "abc" }, seenCount: 2, fixedIn: null };
+  const text = formatBug(meta, "# x\n");
+  assert.match(text, /^---\nid: "0a1b2c3d4e5f"\ntitle: "Pay \\"button\\" stays disabled: true"\nstatus: open\n/);
+  assert.match(text, /\nflows: \[checkout, cart\]\n/);
+  assert.match(text, /\nfirstSeen: \{ run: "20261220-100001-abc", date: "2026-12-20T10:00:01.000Z", sha: null \}\n/);
+  assert.deepEqual(parseBug(text), { meta, body: "# x\n" });
+  // Hand edits in plain YAML still parse.
+  assert.deepEqual(parseBug("---\nstatus: wontfix\nflows: [a, 'b']\ntitle: It's broken\n---\nbody").meta, { status: "wontfix", flows: ["a", "b"], title: "It's broken" });
+
+  const body = "# Bug\n\n## Repro\nClick Pay.\n\n## Evidence\n- `old.jpg`\n\n## Notes\nkeep me\n";
+  const next = refreshEvidence(body, ["reports/runs/r2/a.jpg"]);
+  assert.match(next, /## Repro\nClick Pay\.\n/);
+  assert.match(next, /## Evidence\n<!--[^\n]*-->\n- `reports\/runs\/r2\/a\.jpg`\n\n## Notes\nkeep me\n$/);
+  assert.doesNotMatch(next, /old\.jpg/);
+  assert.equal(refreshEvidence(next, ["reports/runs/r2/a.jpg"]), next);
+  assert.match(refreshEvidence("# Bug\n\nmy notes", ["a.jpg"]), /my notes\n\n## Evidence\n<!--[^\n]*-->\n- `a\.jpg`\n$/);
+  assert.match(refreshEvidence("# Bug\n## Evidence\n- `x`\n", ["y"]), /## Evidence\n<!--[^\n]*-->\n- `y`\n$/);
 });

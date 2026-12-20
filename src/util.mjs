@@ -1,9 +1,10 @@
 // Shared helpers for the qa-assist CLI. Node >= 20, no dependencies.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { loadBudgets } from "./budgets.mjs";
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PKG = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"));
@@ -30,6 +31,26 @@ export function findQaDir(start = process.cwd(), { required = true } = {}) {
   return null;
 }
 
+/** A run dir from a path, `latest` or nothing (latest). `marker`: the file a usable run dir has. */
+export function resolveRunDir(arg, { marker = "results.json" } = {}) {
+  if (arg && arg !== "latest") {
+    const p = path.resolve(arg);
+    if (!existsSync(path.join(p, marker))) throw new UsageError(`${p} is not a run dir (no ${marker})`);
+    return p;
+  }
+  const qaDir = findQaDir();
+  const latest = path.join(qaDir, "reports", "latest");
+  let target;
+  try {
+    target = path.resolve(path.dirname(latest), readlinkSync(latest));
+  } catch {
+    const txt = latest + ".txt";
+    if (existsSync(txt)) target = path.join(qaDir, "reports", "runs", readFileSync(txt, "utf8").trim());
+  }
+  if (!target || !existsSync(path.join(target, marker))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
+  return target;
+}
+
 export function readJson(p, fallback = null) {
   try {
     return JSON.parse(readFileSync(p, "utf8"));
@@ -47,6 +68,8 @@ export function loadConfig(qaDir) {
     throw new UsageError(`${p}: ${e.message}`);
   }
   const app = raw.app ?? {};
+  const trace = raw.browser?.trace;
+  if (trace !== undefined && trace !== "on-failure" && trace !== "off") throw new UsageError(`${p}: browser.trace must be "on-failure" or "off" (got ${JSON.stringify(trace)})`);
   return {
     ...raw,
     app: {
@@ -59,14 +82,33 @@ export function loadConfig(qaDir) {
       logs: app.logs ?? "",
       cwd: app.cwd ?? "..",
     },
-    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, ...(raw.browser ?? {}) },
+    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, trace: "on-failure", ...(raw.browser ?? {}) },
+    checks: loadChecks(raw.checks, p),
+    // Page budgets (console errors, failed requests, LCP, CLS): { name: { max, mode } } for all four.
+    budgets: loadBudgets(raw.budgets, p),
     maskSelectors: raw.maskSelectors ?? [],
     flowTimeout: raw.flowTimeout ?? "10m",
-    load: { vus: 5, duration: "1m", ...(raw.load ?? {}) },
     redactEnv: raw.redactEnv ?? [],
     // Failed requests whose URL contains one of these strings are left out of the evidence.
     ignoreRequests: raw.ignoreRequests ?? ["/favicon.ico"],
   };
+}
+
+/** axe-core impact levels, lowest first. */
+export const A11Y_IMPACTS = ["minor", "moderate", "serious", "critical"];
+/** How a check counts: "fail" fails the gate, "warn" only counts and lists, "off" doesn't run it. */
+export const CHECK_MODES = ["warn", "fail", "off"];
+
+/**
+ * qa.config.json `checks`: automatic checks on every step, beyond the script's assertions.
+ *   a11y        "warn" (default) | "fail" | "off": axe-core after each step
+ *   a11yImpact  the lowest impact that counts: minor < moderate < serious (default) < critical
+ */
+export function loadChecks(raw = {}, file = "qa.config.json") {
+  const checks = { a11y: "warn", a11yImpact: "serious", ...(raw ?? {}) };
+  if (!CHECK_MODES.includes(checks.a11y)) throw new UsageError(`${file}: checks.a11y must be ${CHECK_MODES.join(", ")} (got ${JSON.stringify(checks.a11y)})`);
+  if (!A11Y_IMPACTS.includes(checks.a11yImpact)) throw new UsageError(`${file}: checks.a11yImpact must be ${A11Y_IMPACTS.join(", ")} (got ${JSON.stringify(checks.a11yImpact)})`);
+  return checks;
 }
 
 /** Parse a dotenv file without exporting it. Never log the values. */
@@ -121,7 +163,6 @@ export function which(cmd) {
 export const BROWSER_CANDIDATES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "brave-browser", "microsoft-edge"];
 export function findBrowser(config) {
   if (config?.browser?.executablePath) return existsSync(config.browser.executablePath) ? config.browser.executablePath : null;
-  if (process.env.K6_BROWSER_EXECUTABLE_PATH) return process.env.K6_BROWSER_EXECUTABLE_PATH;
   for (const b of BROWSER_CANDIDATES) {
     const p = which(b);
     if (p) return p;
@@ -131,11 +172,10 @@ export function findBrowser(config) {
 }
 
 /**
- * Headed or headless for a run. Load runs are always headless. Otherwise, first match wins:
+ * Headed or headless for a run. First match wins:
  * --headless, --headed, QA_HEADED (process env, then .env.qa), qa.config.json browser.headed (default false).
  */
-export function resolveHeaded({ mode = "functional", args = {}, config, env = process.env, envFile = {} } = {}) {
-  if (mode === "load") return false;
+export function resolveHeaded({ args = {}, config, env = process.env, envFile = {} } = {}) {
   if (args.headless) return false;
   if (args.headed) return true;
   const raw = env.QA_HEADED ?? envFile.QA_HEADED;
@@ -146,7 +186,7 @@ export function resolveHeaded({ mode = "functional", args = {}, config, env = pr
 /**
  * Can a headed browser open a window here? Only Linux needs a check: Chrome needs an X display
  * (DISPLAY), and under GNOME/Wayland the Xwayland auth file (XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*).
- * Returns { ok, env, message, fix }: `env` holds variables to add to the k6 env (an auto-detected XAUTHORITY).
+ * Returns { ok, env, message, fix }: `env` holds variables to add to the harness env (an auto-detected XAUTHORITY).
  */
 export function displayCheck({ platform = process.platform, env = process.env, uid = process.getuid?.() } = {}) {
   if (platform !== "linux") return { ok: true, env: {}, message: `${platform}: no display setup needed` };
