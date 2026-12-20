@@ -1,4 +1,4 @@
-// qa-assist flow: login spec:6c4af0f9a754
+// qagaze flow: login spec:6c4af0f9a754
 import { flow, step, expect, env, artifact, note, skip } from "../lib/qa.mjs";
 export default flow("User signs in, exports data and signs out", async ({ page }) => {
   if (!env.has("QA_USER", "QA_PASSWORD")) skip("QA_USER / QA_PASSWORD not set");

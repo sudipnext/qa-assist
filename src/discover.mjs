@@ -163,7 +163,7 @@ export async function discover({ ports } = {}) {
 export async function cmdDiscover(argv) {
   const args = parseArgs(argv, { json: "bool", ports: "list", help: "bool" });
   if (args.help)
-    return console.log(`qa-assist discover [--json] [--ports 3000,8080]
+    return console.log(`qagaze discover [--json] [--ports 3000,8080]
 
 Read-only: list local TCP ports that answer HTTP, with status, page title and server header, to help pick
 app.baseUrl. Finds listening ports with \`ss\` (Linux) or \`lsof\` (macOS), else tries common dev ports

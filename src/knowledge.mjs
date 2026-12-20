@@ -1,7 +1,7 @@
-// The QA knowledge store, committed in the user's repo at qa-assist/knowledge/.
+// The QA knowledge store, committed in the user's repo at qagaze/knowledge/.
 //   knowledge/bugs/<fingerprint>.md  one file per bug: YAML front matter (owned by the CLI) + a Markdown
 //                                    body (owned by the agent; only its Evidence list is refreshed)
-// `qa-assist report` updates the ledger once judgments.json validates; `qa-assist bugs` lists it.
+// `qagaze report` updates the ledger once judgments.json validates; `qagaze bugs` lists it.
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { c, findQaDir, parseArgs, readJson, sha12, UsageError } from "./util.mjs";
@@ -12,7 +12,7 @@ const NOT_BUGS = new Set(["test-bug", "environment"]);
 /** Bugs a passing flow can mark fixed. */
 const FIXABLE = new Set(["open", "regressed"]);
 const FIELDS = ["id", "title", "status", "severity", "category", "flows", "firstSeen", "lastSeen", "seenCount", "fixedIn", "decision"];
-const EVIDENCE_NOTE = "<!-- qa-assist refreshes this list on every report: the evidence of the latest run that saw the bug -->";
+const EVIDENCE_NOTE = "<!-- QAGaze refreshes this list on every report: the evidence of the latest run that saw the bug -->";
 
 // ------------------------------------------------------------------ fingerprints
 
@@ -58,7 +58,7 @@ export function fingerprintText(finding, results) {
 
 // ------------------------------------------------------------------ bug files
 
-/** Parse the front matter qa-assist writes: one `key: value` per line, values in JSON (a YAML subset). */
+/** Parse the front matter qagaze writes: one `key: value` per line, values in JSON (a YAML subset). */
 export function parseBug(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!m) return { meta: {}, body: text };
@@ -114,7 +114,7 @@ function newBody(title) {
   return `# ${title}
 
 ## Repro
-<!-- How to reproduce it, in user steps. The agent writes this; qa-assist never overwrites it. -->
+<!-- How to reproduce it, in user steps. The agent writes this; QAGaze never overwrites it. -->
 
 ## Root cause
 <!-- What's wrong in the app (file, function, request), once known. -->
@@ -138,7 +138,7 @@ export function bugsDir(qaDir) {
   return path.join(qaDir, "knowledge", "bugs");
 }
 
-/** Fixed bugs moved out of the ledger by `qa-assist knowledge --check --apply`. */
+/** Fixed bugs moved out of the ledger by `qagaze knowledge --check --apply`. */
 export function archiveDir(qaDir) {
   return path.join(qaDir, "knowledge", "archive");
 }
@@ -159,7 +159,7 @@ export function loadBugs(qaDir) {
 
 // ------------------------------------------------------------------ ledger update
 
-/** qa-assist/ for a run dir (<qa>/reports/runs/<id>), or null when the run isn't inside one. */
+/** qagaze/ for a run dir (<qa>/reports/runs/<id>), or null when the run isn't inside one. */
 export function qaDirOfRun(runDir) {
   const qa = path.resolve(runDir, "..", "..", "..");
   return existsSync(path.join(qa, "qa.config.json")) ? qa : null;
@@ -323,16 +323,16 @@ export function ledgerLine(l) {
 
 export const LEDGER_LABEL = { new: "New", recurring: "Recurring", regressed: "Regressed" };
 
-/** The bug-ledger block of report.md (between markers, refreshed by `qa-assist report`). */
+/** The bug-ledger block of report.md (between markers, refreshed by `qagaze report`). */
 export function ledgerMarkdown(ledger, findings) {
-  const L = ["<!-- qa-assist:ledger (refreshed by `qa-assist report`; edit outside these markers) -->", `**Bug ledger:** ${ledgerLine(ledger)}`];
+  const L = ["<!-- qagaze:ledger (refreshed by `qagaze report`; edit outside these markers) -->", `**Bug ledger:** ${ledgerLine(ledger)}`];
   const rows = ledger.findings
     .map((x, i) => x && { x, f: findings[i] })
     .filter(Boolean)
     .filter((r, i, all) => all.findIndex((o) => o.x.fingerprint === r.x.fingerprint) === i);
   if (rows.length) L.push("", ...rows.map(({ x, f }) => `- **[${LEDGER_LABEL[x.status]}${x.status === "recurring" && x.seenCount > 1 ? ` ×${x.seenCount}` : ""}]** ${f.title}${f.flow ? ` (${f.flow})` : ""} \`${x.file}\``));
   if (ledger.fixed.length) L.push("", "**Fixed since last run:**", ...ledger.fixed.map((b) => `- ${b.title}${b.flows.length ? ` (${b.flows.join(", ")})` : ""} \`${b.file}\``));
-  L.push("<!-- /qa-assist:ledger -->");
+  L.push("<!-- /qagaze:ledger -->");
   return L.join("\n");
 }
 
@@ -341,20 +341,23 @@ export function withLedgerBlock(md, block) {
   return withBlock(md, block, "ledger");
 }
 
-/** Put a `<!-- qa-assist:<name> -->` block into Markdown (replacing an earlier one), before "Full report:" or at the end. */
+/**
+ * Put a `<!-- qagaze:<name> -->` block into Markdown (replacing an earlier one), before "Full report:" or at the end.
+ * Blocks written before 0.6 say `qa-assist:<name>` (QAGaze's old name): they are found and replaced too.
+ */
 export function withBlock(md, block, name) {
-  const re = new RegExp(`<!-- qa-assist:${name}[\\s\\S]*?<!-- \\/qa-assist:${name} -->`);
+  const re = new RegExp(`<!-- (?:qagaze|qa-assist):${name}[\\s\\S]*?<!-- \\/(?:qagaze|qa-assist):${name} -->`);
   if (re.test(md)) return md.replace(re, () => block);
   const full = /^Full report:/m.exec(md);
   if (full) return `${md.slice(0, full.index)}${block}\n\n${md.slice(full.index)}`;
   return `${md.replace(/\s*$/, "")}\n\n${block}\n`;
 }
 
-// ------------------------------------------------------------------ qa-assist bugs
+// ------------------------------------------------------------------ qagaze bugs
 
-export const BUGS_HELP = `qa-assist bugs [--status open,regressed] [--json]
+export const BUGS_HELP = `qagaze bugs [--status open,regressed] [--json]
 
-List the bug ledger (qa-assist/knowledge/bugs/), one line per bug: id (fingerprint), status, severity,
+List the bug ledger (qagaze/knowledge/bugs/), one line per bug: id (fingerprint), status, severity,
 title, flows, how often and when it was last seen. --status filters (${BUG_STATUSES.join(", ")}).`;
 
 export function cmdBugs(argv) {
@@ -370,7 +373,7 @@ export function cmdBugs(argv) {
       return x[0] - y[0] || x[1] - y[1] || String(b.meta.lastSeen?.date ?? "").localeCompare(String(a.meta.lastSeen?.date ?? ""));
     });
   if (args.json) return console.log(JSON.stringify(bugs.map((b) => b.meta), null, 2)), 0;
-  if (!bugs.length) return console.log(args.status?.length ? `no ${args.status.join("/")} bugs in qa-assist/knowledge/bugs` : "no bugs in qa-assist/knowledge/bugs yet (`qa-assist report` records them)"), 0;
+  if (!bugs.length) return console.log(args.status?.length ? `no ${args.status.join("/")} bugs in qagaze/knowledge/bugs` : "no bugs in qagaze/knowledge/bugs yet (`qagaze report` records them)"), 0;
   const tone = { open: c.red, regressed: c.red, flaky: c.yellow, wontfix: c.dim, fixed: c.green };
   for (const b of bugs) {
     const m = b.meta;

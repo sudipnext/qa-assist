@@ -1,4 +1,4 @@
-// `qa-assist crawl`: boot the app like `run`, then run the built-in crawl flow
+// `qagaze crawl`: boot the app like `run`, then run the built-in crawl flow
 // (runtime/crawl.flow.mjs) under the same harness. Findings without hand-written flows: every
 // reachable page gets a step with a screenshot, and broken links, error pages and uncaught page
 // errors fail the gate. Writes a normal run dir (run.kind "crawl", flow id "crawl").
@@ -16,7 +16,7 @@ export const CRAWL_SCRIPT = path.join(PKG_ROOT, "runtime", "crawl.flow.mjs");
 export const DEFAULT_EXCLUDE = "(logout|log-out|signout|sign-out|delete|remove)";
 export const CRAWL_DEFAULTS = { start: "/", depth: 3, maxPages: 50, include: [], exclude: [DEFAULT_EXCLUDE] };
 
-export const CRAWL_HELP = `qa-assist crawl [options]
+export const CRAWL_HELP = `qagaze crawl [options]
 
 Visit every page reachable from the start page (same-origin <a href> links, breadth-first), one
 step per page with a screenshot and the usual evidence (console errors, failed requests, text).
@@ -28,7 +28,7 @@ No flow scripts needed. Signed out: it never logs in.
   --include <regex>    only follow links whose path matches, repeatable
   --exclude <regex>    don't follow links whose path matches, repeatable; replaces the default
                        ${DEFAULT_EXCLUDE} (keep logout in yours)
-  --headed / --headless, --skip-start, --keep-app   as for \`qa-assist run\`
+  --headed / --headless, --skip-start, --keep-app   as for \`qagaze run\`
 
 Settings: flags, else qa.config.json "crawl": { "start", "depth", "maxPages", "include",
 "exclude" } (regex strings, matched case-insensitively against path + query), else the defaults.
@@ -40,7 +40,7 @@ Gate: fails on a page that answers >= 400 or doesn't load (a broken link), and o
 page error. Console errors and failed sub-requests are recorded and listed, not gated.
 
 The run dir is a normal one (flow id \`crawl\`): results.json has a \`crawl\` section (pages,
-brokenLinks, external, skipped); \`qa-assist report\`, judgments.json, watch and stop work as for run.
+brokenLinks, external, skipped); \`qagaze report\`, judgments.json, watch and stop work as for run.
 
 Exit: 0 gate passed, 1 gate failed or stopped, 2 usage/config, 3 app not reachable.`;
 
@@ -174,7 +174,7 @@ export async function cmdCrawl(argv) {
   run.finishedAt = new Date().toISOString();
   run.durationMs = Date.now() - startedAt.getTime();
   run.timing = { totalMs: run.durationMs, appStartMs, restartsMs: 0, flows: results.map((r) => ({ id: r.id, status: r.status, ms: r.ms })) };
-  run.frozen = null; // not applicable: no repo scripts, the crawl script ships with qa-assist
+  run.frozen = null; // not applicable: no repo scripts, the crawl script ships with qagaze
   run.changedDuringRun = [];
   const crawl = crawlFromEvents(results[0]?.events ?? [], settings);
   const out = buildRunOutputs({ runDir, run, flows: results, notRun: [], appFailed: exitCode === 3, ignoreRequests: config.ignoreRequests, crawl });
@@ -187,7 +187,7 @@ export async function cmdCrawl(argv) {
   if (crawl) console.log(`crawl:   ${crawlLine(crawl)}`);
   console.log(`time:    ${timingLine(run.timing)}`);
   console.log(`report:  ${path.join(runDir, "report.html")}`);
-  console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every page, then write judgments.json and run \`qa-assist report\`)`);
+  console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every page, then write judgments.json and run \`qagaze report\`)`);
   if (exitCode) return exitCode;
   return out.gate.status === "passed" ? 0 : 1;
 }

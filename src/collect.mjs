@@ -9,7 +9,7 @@ import { buildReport, crawlLine, crawlProblems, frozenWarnings, gateCounts, notB
 import { stepNumber } from "./flows.mjs";
 import { budgetText, evaluateBudgets } from "./budgets.mjs";
 
-/** `crawl` (qa-assist crawl only): { settings, pages, brokenLinks, external, skipped }, kept as results.crawl. */
+/** `crawl` (qagaze crawl only): { settings, pages, brokenLinks, external, skipped }, kept as results.crawl. */
 export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [], crawl = null }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests, run.budgets));
   // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
@@ -19,7 +19,7 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
   const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0) || checksFailed;
   const stopped = outFlows.filter((f) => f.status === "stopped").length;
   const gate = {
-    // stopped: no check failed, but a flow was cut short by `qa-assist stop`, so nothing is proven.
+    // stopped: no check failed, but a flow was cut short by `qagaze stop`, so nothing is proven.
     status: failed ? "failed" : stopped ? "stopped" : "passed",
     total: outFlows.length,
     passed: outFlows.filter((f) => f.status === "passed").length,
@@ -285,7 +285,7 @@ const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, "
 function summaryMd(r) {
   const L = [];
   const { run, gate } = r;
-  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : run.kind === "crawl" ? `# Crawl run ${run.id}` : `# QA run ${run.id}`);
+  L.push(`# QAGaze ${run.reuse ? "build run (reused state)" : run.kind === "crawl" ? "crawl run" : "QA run"} ${run.id}`);
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.engine ?? "playwright"}`);
@@ -344,11 +344,11 @@ function summaryMd(r) {
 
 function reviewMd(r) {
   const L = [];
-  L.push(`# Review worksheet: ${r.run.id}`);
+  L.push(`# QAGaze review worksheet: ${r.run.id}`);
   L.push("");
   L.push("Agent: for every step below, open the screenshot with your image tool and compare it with `expect`,");
   L.push("the flow spec's *What good looks like* and *Watch for*, and the console/network lines. Record the result");
-  L.push("in `judgments.json` (format: qa-assist/AGENTS.md), then run `qa-assist report`. Failed scripted checks");
+  L.push("in `judgments.json` (format: qagaze/AGENTS.md), then run `qagaze report`. Failed scripted checks");
   L.push("are facts: triage them, never mark them as passing.");
   L.push("");
   if (r.run.kind === "crawl") {
@@ -363,7 +363,7 @@ function reviewMd(r) {
     L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
     L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
     L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
-    L.push("`qa-assist report` refuses a pass with any \"no\".");
+    L.push("`qagaze report` refuses a pass with any \"no\".");
     L.push("");
     L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
     L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
@@ -385,7 +385,7 @@ function reviewMd(r) {
     );
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
-    if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
+    if (f.spec) L.push(`Spec: \`qagaze/${f.spec}\` · script: ${f.script ? `\`qagaze/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
     if (f.traceZip) L.push(`Playwright trace: \`${f.traceZip}\` (open it with \`npx playwright show-trace ${f.traceZip}\` from the run dir)`);
     for (const b of (f.budgets ?? []).filter((b) => b.breached)) L.push(`- budget breached: ${budgetLine(f, b)}`);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// qa-assist Playwright harness: runs one flow script.
+// qagaze Playwright harness: runs one flow script.
 //
 //   node src/harness.mjs <script path>
 //
@@ -65,7 +65,7 @@ async function main(argv) {
   try {
     host.browser = await chromium.launch({ headless: !headed, ...(E.QA_BROWSER_PATH ? { executablePath: E.QA_BROWSER_PATH } : {}) });
   } catch (e) {
-    console.error(`qa-assist harness: could not launch Chromium: ${String(e?.message ?? e).split("\n")[0]}`);
+    console.error(`qagaze harness: could not launch Chromium: ${String(e?.message ?? e).split("\n")[0]}`);
     console.error("Install it with `npx playwright install chromium`, or set browser.executablePath in qa.config.json.");
     return 3;
   }
@@ -102,7 +102,7 @@ function axeSource() {
   try {
     return require_("axe-core").source;
   } catch (e) {
-    console.error(`qa-assist harness: axe-core not available, no accessibility checks: ${String(e?.message ?? e).split("\n")[0]}`);
+    console.error(`qagaze harness: axe-core not available, no accessibility checks: ${String(e?.message ?? e).split("\n")[0]}`);
     return null;
   }
 }
@@ -115,7 +115,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   main(process.argv.slice(2)).then(
     (code) => process.exit(code),
     (e) => {
-      console.error(`qa-assist harness crashed: ${e?.stack ?? e}`);
+      console.error(`qagaze harness crashed: ${e?.stack ?? e}`);
       process.exit(1);
     },
   );

@@ -16,7 +16,7 @@ export async function isUp(baseUrl, healthPath = "/") {
 
 /**
  * Make sure the app answers. If it already does, reuse it. Otherwise run `app.start` (from
- * app.cwd, relative to qa-assist/) in the background, logging to <runDir>/app-start.log, and wait.
+ * app.cwd, relative to qagaze/) in the background, logging to <runDir>/app-start.log, and wait.
  * Returns { started: boolean, child?, reused: boolean }.
  */
 export async function ensureApp(config, qaDir, runDir, { skipStart = false, log = console.log } = {}) {
@@ -103,7 +103,7 @@ export async function restartApp(config, qaDir, runDir, handle, { flowId, log = 
     while (Date.now() < downBy && (await isUp(baseUrl, healthPath))) await new Promise((r) => setTimeout(r, 500));
     if (await isUp(baseUrl, healthPath)) throw fail(`app still answers at ${baseUrl}${healthPath} 30s after app.stop`);
     const child = await startApp(config, qaDir, runDir, log);
-    // An app that was already running before qa-assist is left running at the end, as it was found.
+    // An app that was already running before qagaze is left running at the end, as it was found.
     if (!handle?.started) child.unref();
     next = { ...handle, child, started: !!handle?.started };
   }

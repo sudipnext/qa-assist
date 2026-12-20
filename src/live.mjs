@@ -1,10 +1,10 @@
 // Live view of a run while it happens, and the commands that use it.
 //   <runDir>/live.jsonl   one event per line, appended as the harness prints them (secrets scrubbed)
 //   <runDir>/live.md      current state: flow, step, elapsed, last failure, newest screenshot
-//   <runDir>/runner.pid   the `qa-assist run` process
+//   <runDir>/runner.pid   the `qagaze run` process
 //   <runDir>/flow.pid     {"pid", "flow"} of the harness process running now (gone between flows)
-//   <runDir>/stop.json    written by `qa-assist stop`, read by the runner when the harness exits
-// `qa-assist watch` prints live.md and follows live.jsonl; `qa-assist stop` ends the running flow.
+//   <runDir>/stop.json    written by `qagaze stop`, read by the runner when the harness exits
+// `qagaze watch` prints live.md and follows live.jsonl; `qagaze stop` ends the running flow.
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveRunDir } from "./report.mjs";
@@ -126,7 +126,7 @@ export class LiveLog {
       L.push(`- Last failure: ${lf.flow}${lf.index ? ` #${lf.index} ${lf.name}` : ""}: ${firstLine(lf.error, 300)}`);
     }
     if (s.newestShot) L.push(`- Newest screenshot: ${path.join(this.runDir, s.newestShot)}`);
-    if (s.status === "running") L.push(`- Stop it: \`qa-assist stop ${this.runDir}\``);
+    if (s.status === "running") L.push(`- Stop it: \`qagaze stop ${this.runDir}\``);
     if (s.done.length || s.flow?.steps.length) L.push("", "## Flows");
     for (const d of s.done) L.push(`- ${d.id}: ${d.status} (${sec(d.ms)}, ${d.steps} steps)${d.error ? `: ${firstLine(d.error, 160)}` : ""}`);
     if (s.flow) {
@@ -249,7 +249,7 @@ async function waitUntil(fn, ms, step = 100) {
 
 // ---------------------------------------------------------------- watch
 
-export const WATCH_HELP = `qa-assist watch [run-dir|latest] [--follow]
+export const WATCH_HELP = `qagaze watch [run-dir|latest] [--follow]
 
 Print what a run is doing now (<run>/live.md). With --follow, keep printing each event as it
 happens (one line per finished step, with its screenshot path) until the run ends.
@@ -338,7 +338,7 @@ function finish(state, runDir, quiet) {
     return 0;
   }
   if (state === "running") {
-    console.log(c.dim(`still running; follow it with \`qa-assist watch ${runDir} --follow\``));
+    console.log(c.dim(`still running; follow it with \`qagaze watch ${runDir} --follow\``));
     return 1;
   }
   console.log(c.yellow(`the runner exited before the run finished (interrupted); no results.json`));
@@ -347,7 +347,7 @@ function finish(state, runDir, quiet) {
 
 // ---------------------------------------------------------------- stop
 
-export const STOP_HELP = `qa-assist stop [run-dir|latest] [--all]
+export const STOP_HELP = `qagaze stop [run-dir|latest] [--all]
 
 Stop the flow that is running now: the harness and its browser get SIGINT, then SIGTERM, then SIGKILL.
 The flow is recorded as "stopped" (not failed); flows that list it in \`after\` are skipped and
@@ -388,7 +388,7 @@ export async function cmdStop(argv) {
   return 0;
 }
 
-/** Runner side: was this flow stopped by `qa-assist stop`? Consumes a per-flow request. */
+/** Runner side: was this flow stopped by `qagaze stop`? Consumes a per-flow request. */
 export function takeStop(runDir, flowId) {
   const p = path.join(runDir, STOP_FILE);
   const req = safeJson(readText(p) ?? "");

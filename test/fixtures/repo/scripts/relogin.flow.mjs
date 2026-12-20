@@ -1,4 +1,4 @@
-// qa-assist flow: relogin spec:none
+// qagaze flow: relogin spec:none
 import { flow, step, expect, env } from "../lib/qa.mjs";
 export default flow("Home page still loads after a restart", async ({ page }) => {
   await step("1. Open home", async () => {

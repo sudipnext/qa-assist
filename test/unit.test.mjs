@@ -16,9 +16,9 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 
-const tmp = () => mkdtempSync(path.join(os.tmpdir(), "qa-assist-test-"));
+const tmp = () => mkdtempSync(path.join(os.tmpdir(), "qagaze-test-"));
 
 test("front matter", () => {
   const { meta, body } = parseFrontMatter("---\nid: a\ntags: [x, y]\ntitle: 'Hi'\n---\n## Steps\n");
@@ -41,7 +41,7 @@ test("flow states: missing, unstamped, ok, stale", () => {
   stampScript(flows[0]);
   assert.equal(listFlows(qa)[0].state, "ok");
   stampScript(listFlows(qa)[0]); // idempotent: one header line
-  assert.equal(readFileSync(path.join(qa, "scripts", "a.flow.mjs"), "utf8").match(/qa-assist flow:/g).length, 1);
+  assert.equal(readFileSync(path.join(qa, "scripts", "a.flow.mjs"), "utf8").match(/qagaze flow:/g).length, 1);
   writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open it");
   assert.equal(listFlows(qa)[0].state, "stale");
 });
@@ -182,7 +182,7 @@ test("config: browser.headed defaults to false, template sets it", () => {
   assert.equal(loadConfig(dir).browser.headed, false);
   writeFileSync(path.join(dir, "qa.config.json"), JSON.stringify({ browser: { headed: true } }));
   assert.equal(loadConfig(dir).browser.headed, true);
-  const tpl = JSON.parse(readFileSync(path.join(here, "..", "templates", "qa-assist", "qa.config.json"), "utf8"));
+  const tpl = JSON.parse(readFileSync(path.join(here, "..", "templates", "qagaze", "qa.config.json"), "utf8"));
   assert.equal(tpl.browser.headed, false);
 });
 
@@ -222,7 +222,7 @@ test("cli: run rejects --headed with --headless; doctor warns about a missing di
   assert.equal(both.status, 2, both.stdout + both.stderr);
   assert.match(both.stderr, /--headed and --headless/);
 
-  const cfgPath = path.join(repo, "qa-assist", "qa.config.json");
+  const cfgPath = path.join(repo, "qagaze", "qa.config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
   cfg.app.baseUrl = "http://127.0.0.1:9"; // nothing listens: fast
   writeFileSync(cfgPath, JSON.stringify(cfg));
@@ -237,7 +237,7 @@ test("cli: run rejects --headed with --headless; doctor warns about a missing di
 });
 
 test("playbook and skill: ask once, no staged checkpoints", () => {
-  const agents = readFileSync(path.join(here, "..", "templates", "qa-assist", "AGENTS.md"), "utf8");
+  const agents = readFileSync(path.join(here, "..", "templates", "qagaze", "AGENTS.md"), "utf8");
   const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
   for (const doc of [agents, skill]) {
     assert.doesNotMatch(doc, /\*\*Checkpoint/);
@@ -287,7 +287,7 @@ test("restart: before uses app.restart, else app.stop + app.start, else a clear 
   assert.throws(() => restartPlan(app({}), "deck"), /flow deck has `restart: before`, but qa.config.json has no app.restart and no app.stop \+ app.start/);
   assert.throws(() => restartPlan(app({ start: "npm run dev" }), "deck"), /no app.restart and no app.stop \(/);
   assert.throws(() => restartPlan(app({ stop: "./stop.sh" }), "deck"), /no app.restart and no app.start \(/);
-  const tpl = loadConfig(path.join(here, "..", "templates", "qa-assist"));
+  const tpl = loadConfig(path.join(here, "..", "templates", "qagaze"));
   assert.equal(tpl.app.restart, ""); // in the template, empty = not used
 });
 
@@ -313,7 +313,7 @@ test("cli: flows lists in run order with after; a cycle exits 2", () => {
   const repo = tmp();
   const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
   assert.equal(cli(["init", "--dir", repo]).status, 0);
-  const flows = path.join(repo, "qa-assist", "flows");
+  const flows = path.join(repo, "qagaze", "flows");
   writeFileSync(path.join(flows, "a-export.md"), "---\nid: a-export\nafter: [b-deck]\ntimeout: 20m\n---\n");
   writeFileSync(path.join(flows, "b-deck.md"), "---\nid: b-deck\nrestart: before\n---\n");
   const out = cli(["flows"]);
@@ -333,8 +333,8 @@ test("cli: flows lists in run order with after; a cycle exits 2", () => {
 test("docs: flows are whole journeys; template documents after, restart, timeout", () => {
   const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
   const guide = readFileSync(path.join(here, "..", "docs", "GUIDE.md"), "utf8");
-  const tpl = readFileSync(path.join(here, "..", "templates", "qa-assist", "flows", "_template.md"), "utf8");
-  const agents = readFileSync(path.join(here, "..", "templates", "qa-assist", "AGENTS.md"), "utf8");
+  const tpl = readFileSync(path.join(here, "..", "templates", "qagaze", "flows", "_template.md"), "utf8");
+  const agents = readFileSync(path.join(here, "..", "templates", "qagaze", "AGENTS.md"), "utf8");
   for (const doc of [skill, guide, tpl, agents]) assert.match(doc, /newest X|newest deck/);
   assert.match(agents, /Review the flow set first/);
   for (const key of ["after:", "restart: before", "timeout:"]) for (const doc of [guide, tpl]) assert.ok(doc.includes(key), key);
@@ -409,7 +409,7 @@ Intro text.
 });
 
 test("script steps: literal titles, comments ignored, dynamic titles flagged", () => {
-  const src = `// qa-assist flow: x spec:none
+  const src = `// qagaze flow: x spec:none
 // Not automatable: "the layout feels calm" (step("9. not code"))
 /* step("8. also a comment") */
 import { step } from "../lib/qa.mjs";
@@ -450,7 +450,7 @@ test("cli: stamp refuses scripts that don't follow the spec; flows shows drift",
   const repo = tmp();
   const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
   assert.equal(cli(["init", "--dir", repo]).status, 0);
-  const qa = path.join(repo, "qa-assist");
+  const qa = path.join(repo, "qagaze");
   writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\n---\n## Steps\n1. Open the editor\n2. Pick English\n3. Generate\n");
   const script = path.join(qa, "scripts", "deck.flow.mjs");
   const body = (...titles) => `import { flow, step } from "../lib/qa.mjs";\nexport default flow("deck", async () => {\n${titles.map((t) => `  await step(${JSON.stringify(t)}, async () => {});`).join("\n")}\n});\n`;
@@ -461,7 +461,7 @@ test("cli: stamp refuses scripts that don't follow the spec; flows shows drift",
   assert.match(bad.stderr, /spec step 2 "Pick English" has no script step/);
   assert.match(bad.stderr, /spec step 3 is scripted 2 times/);
   assert.match(bad.stderr, /step "check it" has no spec step number/);
-  assert.ok(!readFileSync(script, "utf8").includes("qa-assist flow:"), "refused stamp wrote a header");
+  assert.ok(!readFileSync(script, "utf8").includes("qagaze flow:"), "refused stamp wrote a header");
   assert.match(cli(["flows"]).stdout, /deck\s+unstamped/);
 
   writeFileSync(script, body("setup: sign in", "1. Open the editor", "2. Pick English", "3. Generate"));
@@ -508,18 +508,18 @@ test("judgments: intent review (matches_spec) gates a pass", () => {
 
 test("docs: scripts follow the flow spec (traceability, intent before code, intent review)", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qa-assist/AGENTS.md"]) {
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["setup:", "drift", "matches_spec"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
   }
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "templates/qa-assist/AGENTS.md"]) {
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "templates/qagaze/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["Auto (English)", "Intent before code", "header comment"]) assert.ok(doc.toLowerCase().includes(s.toLowerCase()), `${rel}: ${s}`);
   }
   const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   assert.match(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), new RegExp(`^## ${pkg.version.replace(/\./g, "\\.")}$`, "m"));
   // The flow template's own steps are traceable.
-  const tpl = readFileSync(path.join(root, "templates", "qa-assist", "flows", "_template.md"), "utf8");
+  const tpl = readFileSync(path.join(root, "templates", "qagaze", "flows", "_template.md"), "utf8");
   assert.deepEqual(specSteps(tpl).map((s) => s.n), [1, 2, 3, 4]);
 });
 
@@ -538,7 +538,7 @@ test("docs: build scripts first, then run QA on frozen scripts", () => {
 
 test("docs: Playwright engine, k6 only in migration notes", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qa-assist/README.md", "templates/qa-assist/flows/_template.md"]) {
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/README.md", "templates/qagaze/flows/_template.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const gone of ["flowOptions", "--vus", "--duration 2m", "k6 browser", "__ENV", "grafana.com"]) assert.ok(!doc.includes(gone), `${rel}: ${gone}`);
     assert.ok(doc.includes(".flow.mjs"), `${rel}: .flow.mjs`);

@@ -1,4 +1,4 @@
-// qa-assist flow: settings spec:2c8d44996b9d
+// qagaze flow: settings spec:2c8d44996b9d
 import { flow, step, expect, env } from "../lib/qa.mjs";
 export default flow("User can open settings", async ({ page }) => {
   await step("1. Sign in", async () => {

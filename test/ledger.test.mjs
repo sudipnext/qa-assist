@@ -1,4 +1,4 @@
-// Bug ledger: qa-assist report records findings in qa-assist/knowledge/bugs across runs. Uses hand-made
+// Bug ledger: qagaze report records findings in qagaze/knowledge/bugs across runs. Uses hand-made
 // run dirs (results.json + judgments.json), so it needs neither k6 nor a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseBug } from "../src/knowledge.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 
 const SETTINGS_ERR = (id) => `expected element to be visible after 10000ms: locator 'text=Settings' (request ${id})\n    at step (lib/qa.js:120)`;
 
@@ -59,10 +59,10 @@ const avatarBug = (q) => ({ severity: "minor", category: "visual", source: "agen
 const testBug = { severity: "minor", category: "test-bug", source: "agent", title: "Script clicks the wrong tab", flow: "smoke", step: 1 };
 
 test("bug ledger: new → recurring → fixed → regressed; skipped flows don't fix; agent text survives", () => {
-  const repo = mkdtempSync(path.join(os.tmpdir(), "qa-assist-ledger-"));
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-ledger-"));
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
   assert.equal(qa("init", "--dir", repo).status, 0);
-  const qaDir = path.join(repo, "qa-assist");
+  const qaDir = path.join(repo, "qagaze");
   const bugsDir = path.join(qaDir, "knowledge", "bugs");
   assert.ok(existsSync(path.join(bugsDir, ".gitkeep")), "init creates knowledge/bugs/.gitkeep");
   assert.doesNotMatch(readFileSync(path.join(qaDir, ".gitignore"), "utf8"), /knowledge/);
@@ -126,9 +126,9 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
   assert.equal(b["Settings 404"].meta.status, "open", "a skipped flow fixes nothing");
   assert.match(r.html, /Fixed since last run/);
   const md = readFileSync(path.join(run3, "report.md"), "utf8");
-  assert.match(md, /<!-- qa-assist:ledger[\s\S]*\*\*Fixed since last run:\*\*\n- Avatar is broken on \/profile\?id=42 \(login\)[\s\S]*<!-- \/qa-assist:ledger -->\n\nFull report:/);
+  assert.match(md, /<!-- qagaze:ledger[\s\S]*\*\*Fixed since last run:\*\*\n- Avatar is broken on \/profile\?id=42 \(login\)[\s\S]*<!-- \/qagaze:ledger -->\n\nFull report:/);
   r = report(run3); // idempotent: one block, still fixed
-  assert.equal(readFileSync(path.join(run3, "report.md"), "utf8").match(/<!-- qa-assist:ledger/g).length, 1);
+  assert.equal(readFileSync(path.join(run3, "report.md"), "utf8").match(/<!-- qagaze:ledger/g).length, 1);
   assert.equal(bugs()["Avatar is broken on /profile?id=42"].meta.status, "fixed");
 
   // Run 4: it comes back → regressed.
@@ -148,7 +148,7 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
   assert.match(r5.stdout, /bug ledger \(knowledge\/bugs\) was not updated/);
   assert.equal(JSON.stringify(bugs()), before);
 
-  // qa-assist bugs: one line per bug, --status filter, --json.
+  // qagaze bugs: one line per bug, --status filter, --json.
   const all = qa("bugs");
   assert.equal(all.status, 0, all.stderr);
   const lines = all.stdout.trim().split("\n");

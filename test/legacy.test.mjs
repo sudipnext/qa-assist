@@ -1,4 +1,4 @@
-// qa-assist 0.6 moved from k6 to Playwright: legacy k6 scripts, `update` replacing lib/qa.js, doctor
+// qagaze 0.6 moved from k6 to Playwright: legacy k6 scripts, `update` replacing lib/qa.js, doctor
 // without k6. None of these launch a browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 import { listFlows, stampScript } from "../src/flows.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
-const tmp = () => mkdtempSync(path.join(os.tmpdir(), "qa-assist-legacy-"));
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
+const tmp = () => mkdtempSync(path.join(os.tmpdir(), "qagaze-legacy-"));
 const ENV = { ...process.env, NO_COLOR: "1", QA_HEADED: "" };
 const cliSync = (cwd, args) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: ENV });
 /** The CLI without blocking the event loop (the test serves the app in-process). */
@@ -26,15 +26,15 @@ const cliAsync = (cwd, args) =>
     p.on("close", (status) => resolve({ status, stdout, stderr }));
   });
 
-const K6 = `// qa-assist flow: old spec:none\nimport { flow, step } from "../lib/qa.js";\nexport default flow("old", async () => { await step("1. open", async () => {}); });\n`;
+const K6 = `// qagaze flow: old spec:none\nimport { flow, step } from "../lib/qa.js";\nexport default flow("old", async () => { await step("1. open", async () => {}); });\n`;
 const SPEC = (id) => `---\nid: ${id}\n---\n## Steps\n1. open\n`;
 const FLOW = `import { flow, step } from "../lib/qa.mjs";\nexport default flow("x", async () => { await step("1. open", async () => {}); });\n`;
 
-/** A repo with qa-assist init'ed: `old` has only a k6 script, `both` has both, `fresh` has a .flow.mjs. */
+/** A repo with qagaze init'ed: `old` has only a k6 script, `both` has both, `fresh` has a .flow.mjs. */
 function repoWithLegacy() {
   const repo = tmp();
   assert.equal(cliSync(repo, ["init", "--dir", repo]).status, 0);
-  const qa = path.join(repo, "qa-assist");
+  const qa = path.join(repo, "qagaze");
   for (const id of ["old", "both", "fresh"]) writeFileSync(path.join(qa, "flows", `${id}.md`), SPEC(id));
   writeFileSync(path.join(qa, "scripts", "old.k6.js"), K6);
   writeFileSync(path.join(qa, "scripts", "both.k6.js"), K6.replace("flow: old", "flow: both"));
@@ -77,14 +77,14 @@ test("cli: stamp works on .flow.mjs only and says how to convert a k6 one", () =
   const { repo, qa } = repoWithLegacy();
   const one = cliSync(repo, ["stamp", "old"]);
   assert.equal(one.status, 1, one.stdout + one.stderr);
-  assert.match(one.stderr, /old: not stamped: scripts\/old\.k6\.js is a k6 script from qa-assist < 0\.6; rewrite it as scripts\/old\.flow\.mjs/);
+  assert.match(one.stderr, /old: not stamped: scripts\/old\.k6\.js is a k6 script from QAGaze < 0\.6; rewrite it as scripts\/old\.flow\.mjs/);
   assert.doesNotMatch(one.stderr, /One step\(\) per numbered spec step/);
   assert.equal(readFileSync(path.join(qa, "scripts", "old.k6.js"), "utf8"), K6, "the k6 script is left alone");
   const all = cliSync(repo, ["stamp", "--all"]);
   assert.equal(all.status, 0, all.stdout + all.stderr);
-  assert.match(all.stdout, /qa-assist flow: both spec:/);
+  assert.match(all.stdout, /qagaze flow: both spec:/);
   assert.match(all.stderr, /not stamped: old \(only a \.k6\.js script/);
-  assert.match(readFileSync(path.join(qa, "scripts", "both.flow.mjs"), "utf8"), /^\/\/ qa-assist flow: both spec:[0-9a-f]{12}$/m);
+  assert.match(readFileSync(path.join(qa, "scripts", "both.flow.mjs"), "utf8"), /^\/\/ qagaze flow: both spec:[0-9a-f]{12}$/m);
   assert.equal(readFileSync(path.join(qa, "scripts", "both.k6.js"), "utf8"), K6.replace("flow: old", "flow: both"));
 });
 
@@ -127,7 +127,7 @@ test("cli: update replaces lib/qa.js with lib/qa.mjs", () => {
   writeFileSync(path.join(qa, "lib", "qa.js"), "// k6 runtime\n");
   writeFileSync(path.join(qa, "lib", "qa.mjs"), "// old\n");
   const doc = cliSync(repo, ["doctor"]).stdout;
-  assert.match(doc, /lib\/qa\.js is the k6 runtime from qa-assist < 0\.6: run `qa-assist update`/);
+  assert.match(doc, /lib\/qa\.js is the k6 runtime from QAGaze < 0\.6: run `qagaze update`/);
   const up = cliSync(repo, ["update"]);
   assert.equal(up.status, 0, up.stderr);
   assert.match(up.stdout, /↻ lib\/qa\.mjs/);
@@ -138,8 +138,8 @@ test("cli: update replaces lib/qa.js with lib/qa.mjs", () => {
   // init copies it too, and never writes lib/qa.js.
   const fresh = tmp();
   assert.equal(cliSync(fresh, ["init", "--dir", fresh]).status, 0);
-  assert.ok(existsSync(path.join(fresh, "qa-assist", "lib", "qa.mjs")));
-  assert.ok(!existsSync(path.join(fresh, "qa-assist", "lib", "qa.js")));
+  assert.ok(existsSync(path.join(fresh, "qagaze", "lib", "qa.mjs")));
+  assert.ok(!existsSync(path.join(fresh, "qagaze", "lib", "qa.js")));
 });
 
 test("cli: doctor checks node, Playwright and a browser, not k6; warns on legacy-k6 flows", () => {
@@ -163,9 +163,9 @@ test("cli: doctor checks node, Playwright and a browser, not k6; warns on legacy
 
 test("templates, help and install.sh: no k6, no load mode", () => {
   const root = path.join(here, "..");
-  const cfg = JSON.parse(readFileSync(path.join(root, "templates", "qa-assist", "qa.config.json"), "utf8"));
+  const cfg = JSON.parse(readFileSync(path.join(root, "templates", "qagaze", "qa.config.json"), "utf8"));
   assert.equal(cfg.load, undefined);
-  for (const rel of ["install.sh", "templates/qa-assist/README.md", "templates/qa-assist/.env.qa.example", "templates/qa-assist/flows/_template.md", "templates/qa-assist/_gitignore"])
+  for (const rel of ["install.sh", "templates/qagaze/README.md", "templates/qagaze/.env.qa.example", "templates/qagaze/flows/_template.md", "templates/qagaze/_gitignore"])
     assert.doesNotMatch(readFileSync(path.join(root, rel), "utf8"), /\bk6\b/i, rel);
   const install = readFileSync(path.join(root, "install.sh"), "utf8");
   assert.match(install, /npx -y "playwright@\$\{PW_VERSION/);

@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { c, parseArgs, readJson, resolveRunDir } from "./util.mjs";
+import { FAVICON, MARK_SVG, PRODUCT, TAGLINE } from "./brand.mjs";
 import { LEDGER_LABEL, ledgerLine, ledgerMarkdown, ledgerSkipReason, qaDirOfRun, updateLedger, withBlock, withLedgerBlock } from "./knowledge.mjs";
 import { decisionsLine, decisionsMarkdown, loadDecisions, reviewLines, ruleFindings, WONTFIX_KINDS } from "./decisions.mjs";
 
@@ -12,14 +13,14 @@ export const SOURCES = ["check", "agent", "network", "console"];
 const STEP_VERDICTS = ["ok", "issue", "fail", "not-viewed"];
 const MATCHES_SPEC = ["yes", "no"];
 
-export const REPORT_HELP = `qa-assist report [run-dir]
+export const REPORT_HELP = `qagaze report [run-dir]
 
 Validate <run>/judgments.json (written by the agent), rebuild <run>/report.html and update the bug
-ledger in qa-assist/knowledge/bugs (new, recurring, regressed; open bugs whose flow passed → fixed).
-Findings an active decision in qa-assist/knowledge/decisions matches get \`suppressed: <decision id>\`
+ledger in qagaze/knowledge/bugs (new, recurring, regressed; open bugs whose flow passed → fixed).
+Findings an active decision in qagaze/knowledge/decisions matches get \`suppressed: <decision id>\`
 in judgments.json and move to "Accepted by decisions": they don't count toward the findings or the
 verdict. A failed scripted check is never suppressed (the gate is facts); it gets \`decision: <id>\`.
-Default run: qa-assist/reports/latest. Exit 2 if judgments.json is invalid.`;
+Default run: qagaze/reports/latest. Exit 2 if judgments.json is invalid.`;
 
 export function cmdReport(argv) {
   const args = parseArgs(argv, { help: "bool", open: "bool" });
@@ -28,9 +29,9 @@ export function cmdReport(argv) {
   const { errors, warnings, ledger, decisions } = buildReport(runDir);
   for (const w of warnings) console.log(c.yellow(`warning: ${w}`));
   for (const e of errors) console.log(c.red(`error: ${e}`));
-  if (ledger) console.log(`bug ledger: ${ledgerLine(ledger)} (qa-assist bugs)`);
+  if (ledger) console.log(`bug ledger: ${ledgerLine(ledger)} (qagaze bugs)`);
   if (decisions?.all.length) {
-    console.log(`decisions: ${decisionsLine(decisions.ruled, decisions.all)} (qa-assist decisions)`);
+    console.log(`decisions: ${decisionsLine(decisions.ruled, decisions.all)} (qagaze decisions)`);
     for (const x of reviewLines(decisions.all)) console.log(c.yellow(`decision to review: ${x.replace(/`/g, "")}`));
   }
   console.log(`report: ${path.join(runDir, "report.html")}`);
@@ -124,7 +125,7 @@ export function buildReport(runDir, { quiet = false } = {}) {
     }
   } else if (!quiet) warnings.push("no judgments.json yet: the report shows scripted results only");
 
-  // Decisions (qa-assist/knowledge/decisions): the user's rulings, applied before the verdict rules.
+  // Decisions (qagaze/knowledge/decisions): the user's rulings, applied before the verdict rules.
   const qaDir = qaDirOfRun(runDir);
   const all = qaDir ? loadDecisions(qaDir) : [];
   const ruled = judgments && Array.isArray(judgments.findings) ? ruleFindings(all, judgments.findings, results) : [];
@@ -136,7 +137,7 @@ export function buildReport(runDir, { quiet = false } = {}) {
   for (const d of all.filter((x) => x.error)) warnings.push(`decision ${d.rel} is ignored: ${d.error}`);
   const decisions = { all, ruled };
 
-  // Bug ledger (qa-assist/knowledge/bugs): updated once the judgments validate; build runs never touch it.
+  // Bug ledger (qagaze/knowledge/bugs): updated once the judgments validate; build runs never touch it.
   let ledger = null;
   if (judgments && !errors.length) {
     markDecisions(path.join(runDir, "judgments.json"), judgments, ruled);
@@ -317,7 +318,7 @@ ${ledgerPill(ledgerOf.get(f)) ?? (isNew(f) ? `<span class="pill accent">New</spa
     : "";
   const review = decisions.all.filter((d) => d.expired || d.error);
   const reviewBox = review.length
-    ? `<div class="card warnbox" id="decisions-review"><div class="head"><b>Decisions to review (${review.length})</b><span class="lbl small">no longer applied: renew, change or delete them (qa-assist decisions)</span></div>${review
+    ? `<div class="card warnbox" id="decisions-review"><div class="head"><b>Decisions to review (${review.length})</b><span class="lbl small">no longer applied: renew, change or delete them (qagaze decisions)</span></div>${review
         .map((d) => `<div class="row"><span class="pill warn">${d.error ? "Invalid" : `Expired ${esc(d.meta.expires)}`}</span><div class="grow"><div>${esc(d.meta.title ?? d.id)}</div><div class="lbl small">${esc(d.error ?? `${d.meta.kind} · ${d.meta.reason ?? ""}`)} · <span class="mono">${esc(d.rel)}</span></div></div></div>`)
         .join("")}</div>`
     : "";
@@ -378,15 +379,16 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
   const nb = notBuiltLine(run);
   const notBuilt = nb ? `<div class="card notbuilt"><b>${esc(nb)}</b></div>` : "";
 
+  const title = `${PRODUCT} ${run.reuse ? "build run (reused state)" : r.crawl ? "crawl report" : "report"}`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${run.reuse ? "Build run (reused state)" : "QA report"}: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
-<div class="card"><div class="head"><div><div class="h1">${run.reuse ? "Build run (reused state)" : "QA report"}: ${esc(run.repo)}</div>
+<title>${title}: ${esc(run.repo)} ${esc(run.id)}</title><link rel="icon" type="image/svg+xml" href="${FAVICON}"><style>${CSS}</style></head><body><main>
+<div class="card"><div class="head"><div><div class="h1"><span class="mark">${MARK_SVG}</span>${title}: ${esc(run.repo)}</div>
 <div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
 <div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity${j ? ` · ${accepted.length} accepted by decisions${accepted.length ? ` (<a href="#accepted">below</a>)` : ""}` : ""}</span></div>${findingRows}</div>
 ${acceptedBox}${reviewBox}${fixedBox}${crawlCard}${flowCards}${net}${notRun}${notBuilt}
-<div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.engine ?? "")}</div>
+<div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qagaze ${esc(run.tool)} · ${esc(run.engine ?? "")}<br>${esc(TAGLINE)}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
 document.querySelectorAll("img.shot,img.thumb,img.hidden-shot").forEach(el=>el.addEventListener("click",()=>{i.src=el.src;c.textContent=el.getAttribute("src");d.showModal()}));
@@ -455,7 +457,7 @@ const CSS = `
 --ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#0c447c;--acc:#b5d4f4}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1100px;margin:0 auto;padding:24px 16px}.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 20px;margin-bottom:12px}
-.head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px}.h1{font-size:20px;font-weight:500}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px}.h1{font-size:20px;font-weight:500}.mark{color:var(--acc);display:inline-flex;vertical-align:-3px;margin-right:8px}
 .lbl{color:var(--muted);font-size:13px}.small{font-size:12px}.grow{flex:1;min-width:0}.mono,pre{font-family:ui-monospace,Menlo,monospace;font-size:12px}
 pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px;white-space:pre-wrap;color:var(--muted);margin:12px 0 0}
 .pre{white-space:pre-wrap}.pill{font-size:12px;padding:2px 8px;border-radius:var(--radius);white-space:nowrap}.pill.big{font-size:14px;padding:4px 12px}

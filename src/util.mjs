@@ -1,6 +1,6 @@
-// Shared helpers for the qa-assist CLI. Node >= 20, no dependencies.
+// Shared helpers for the qagaze CLI. Node >= 20, no dependencies.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,13 @@ import { loadBudgets } from "./budgets.mjs";
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PKG = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"));
-export const QA_DIR_NAME = "qa-assist";
+export const QA_DIR_NAME = "qagaze";
+/** The folder's name before QAGaze (the tool was called qa-assist until 0.6): `qagaze update` moves it. */
+export const OLD_QA_DIR_NAME = "qa-assist";
+export const MIGRATE_HINT = `run \`qagaze update\` to move ${OLD_QA_DIR_NAME}/ to ${QA_DIR_NAME}/`;
+/** The version stamp in the QA folder (`.qa-assist-version` before 0.6, still read). */
+export const VERSION_FILE = ".qagaze-version";
+const OLD_VERSION_FILE = ".qa-assist-version";
 
 export const c = process.stdout.isTTY && !process.env.NO_COLOR
   ? { red: (s) => `\x1b[31m${s}\x1b[0m`, green: (s) => `\x1b[32m${s}\x1b[0m`, yellow: (s) => `\x1b[33m${s}\x1b[0m`, dim: (s) => `\x1b[2m${s}\x1b[0m`, bold: (s) => `\x1b[1m${s}\x1b[0m` }
@@ -16,19 +22,47 @@ export const c = process.stdout.isTTY && !process.env.NO_COLOR
 
 export class UsageError extends Error {}
 
-/** Find <repo>/qa-assist from cwd: ./qa-assist, cwd itself, or a parent. */
-export function findQaDir(start = process.cwd(), { required = true } = {}) {
+/**
+ * Find the QA folder from `start`: <dir>/qagaze in start or a parent, or start inside one. Returns
+ * { qaDir, legacy }, legacy when it's a not yet moved qa-assist/ folder; null when there's none.
+ */
+export function locateQaDir(start = process.cwd()) {
   let dir = path.resolve(start);
   for (;;) {
-    if (existsSync(path.join(dir, "qa.config.json")) && path.basename(dir) === QA_DIR_NAME) return dir;
-    const child = path.join(dir, QA_DIR_NAME);
-    if (existsSync(path.join(child, "qa.config.json"))) return child;
+    for (const name of [QA_DIR_NAME, OLD_QA_DIR_NAME]) {
+      const legacy = name === OLD_QA_DIR_NAME;
+      if (existsSync(path.join(dir, "qa.config.json")) && path.basename(dir) === name) return { qaDir: dir, legacy };
+      const child = path.join(dir, name);
+      if (existsSync(path.join(child, "qa.config.json"))) return { qaDir: child, legacy };
+    }
     const parent = path.dirname(dir);
-    if (parent === dir) break;
+    if (parent === dir) return null;
     dir = parent;
   }
-  if (required) throw new UsageError(`no ${QA_DIR_NAME}/qa.config.json found from ${start}; run \`qa-assist init\` in the repo root`);
+}
+
+/** Find <repo>/qagaze from cwd: ./qagaze, cwd itself, or a parent. A repo with only qa-assist/ is refused (exit 2). */
+export function findQaDir(start = process.cwd(), { required = true } = {}) {
+  const found = locateQaDir(start);
+  if (found?.legacy) throw new UsageError(`found ${path.relative(process.cwd(), found.qaDir) || "."}/ (the old name of the QA folder): ${MIGRATE_HINT}`);
+  if (found) return found.qaDir;
+  if (required) throw new UsageError(`no ${QA_DIR_NAME}/qa.config.json found from ${start}; run \`qagaze init\` in the repo root`);
   return null;
+}
+
+/** The CLI version that last wrote the QA folder's runtime files, or null. */
+export function readQaVersion(qaDir) {
+  for (const f of [VERSION_FILE, OLD_VERSION_FILE]) {
+    const p = path.join(qaDir, f);
+    if (existsSync(p)) return readFileSync(p, "utf8").trim();
+  }
+  return null;
+}
+
+/** Stamp the QA folder with this CLI's version (dropping the pre-QAGaze stamp file). */
+export function writeQaVersion(qaDir, version) {
+  writeFileSync(path.join(qaDir, VERSION_FILE), `${version}\n`);
+  rmSync(path.join(qaDir, OLD_VERSION_FILE), { force: true });
 }
 
 /** A run dir from a path, `latest` or nothing (latest). `marker`: the file a usable run dir has. */
@@ -47,7 +81,7 @@ export function resolveRunDir(arg, { marker = "results.json" } = {}) {
     const txt = latest + ".txt";
     if (existsSync(txt)) target = path.join(qaDir, "reports", "runs", readFileSync(txt, "utf8").trim());
   }
-  if (!target || !existsSync(path.join(target, marker))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
+  if (!target || !existsSync(path.join(target, marker))) throw new UsageError("no runs yet (qagaze/reports/latest missing); run `qagaze run` first");
   return target;
 }
 
@@ -194,7 +228,7 @@ export function displayCheck({ platform = process.platform, env = process.env, u
   const xauth = env.XAUTHORITY ? null : findXwaylandAuth(runtimeDir);
   const extra = xauth ? { XAUTHORITY: xauth } : {};
   if (!env.DISPLAY) {
-    const fix = `set DISPLAY=:0 (your desktop's X display; \`echo $DISPLAY\` in a desktop terminal)${xauth ? ` and XAUTHORITY=${xauth}` : env.XAUTHORITY ? "" : "; on GNOME/Wayland also XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*"}, in your shell or qa-assist/.env.qa, or run headless (--headless, or browser.headed: false)`;
+    const fix = `set DISPLAY=:0 (your desktop's X display; \`echo $DISPLAY\` in a desktop terminal)${xauth ? ` and XAUTHORITY=${xauth}` : env.XAUTHORITY ? "" : "; on GNOME/Wayland also XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*"}, in your shell or qagaze/.env.qa, or run headless (--headless, or browser.headed: false)`;
     return { ok: false, env: extra, message: "headed browser but no DISPLAY: Chrome can't open a window", fix };
   }
   return {

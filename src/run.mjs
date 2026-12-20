@@ -1,4 +1,4 @@
-// `qa-assist run`: boot the app, run every selected flow script under the Playwright harness
+// `qagaze run`: boot the app, run every selected flow script under the Playwright harness
 // (src/harness.mjs, one process per flow), collect evidence into a run dir.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, lstatSync, readlinkSync } from "node:fs";
@@ -16,7 +16,7 @@ import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, pa
 const HARNESS = path.join(PKG_ROOT, "src", "harness.mjs");
 const require_ = createRequire(import.meta.url);
 
-export const RUN_HELP = `qa-assist run [options]
+export const RUN_HELP = `qagaze run [options]
 
   --only <ids>        comma-separated flow ids
   --tag <tags>        only flows with one of these tags
@@ -24,7 +24,7 @@ export const RUN_HELP = `qa-assist run [options]
   --headless          hide the browser for this run
                       (default: QA_HEADED in the env or .env.qa, else qa.config.json browser.headed)
   --skip-start        don't start the app; fail if it isn't up
-  --keep-app          leave the app running if qa-assist started it
+  --keep-app          leave the app running if QAGaze started it
   --fail-fast         end each flow at its first failed step (soft steps too)
   --strict            unbuilt flows fail the gate instead of being skipped (for CI)
   --env KEY=VALUE     an extra env var for the flow scripts, repeatable (ids, not secrets: keys with
@@ -33,9 +33,9 @@ export const RUN_HELP = `qa-assist run [options]
                       and the run is a \`build run (reused state)\`, never frozen
 
 Building scripts and running QA are separate. A QA run (no --only, or several --only ids) runs
-the built scripts (\`ok\` in \`qa-assist flows\`) and skips the rest: missing-script, unstamped,
+the built scripts (\`ok\` in \`qagaze flows\`) and skips the rest: missing-script, unstamped,
 drift and no-spec as \`not built\`, stale as \`spec changed, rebuild\`, legacy-k6 (a scripts/<id>.k6.js
-from qa-assist < 0.6) as \`k6 script, rebuild for Playwright\`. It never refuses and exits
+from QAGaze < 0.6) as \`k6 script, rebuild for Playwright\`. It never refuses and exits
 non-zero only on real failures (with --strict, unbuilt flows fail the gate too). \`--only <one id>\`
 runs that flow whatever its state (a legacy-k6 one exits 2: rewrite it first), for building and fixing a script. results.json records the
 script hashes used and \`frozen: true\` when every flow that ran was built and no script or flow
@@ -49,7 +49,7 @@ Flows run in \`after\` order (ties by id). A flow whose \`after\` flow didn't pa
 \`--only\` runs just the named flows, so name the earlier ones too to run a whole chain.
 
 While it runs: one line per finished step, <run>/live.md and <run>/live.jsonl stay current;
-\`qa-assist watch latest --follow\` follows it, \`qa-assist stop latest\` stops the running flow.
+\`qagaze watch latest --follow\` follows it, \`qagaze stop latest\` stops the running flow.
 
 Exit: 0 all scripted checks passed (skipped unbuilt flows don't count), 1 a check failed, a flow
 was stopped, or (--strict) a flow isn't built, 2 usage/config, 3 app not reachable.`;
@@ -69,7 +69,7 @@ export async function cmdRun(argv) {
   // A QA run runs the built (`ok`) scripts and skips the rest; it never builds and never refuses.
   // `--only <one id>` is build iteration (section C of the playbook), so it runs the script whatever its state.
   const fullRun = !isBuildRun(args.only);
-  // A k6 script from qa-assist < 0.6 can't run under Playwright, not even while building.
+  // A k6 script from QAGaze < 0.6 can't run under Playwright, not even while building.
   const legacy = fullRun ? null : allFlows.find((f) => f.id === args.only[0] && f.state === "legacy-k6");
   if (legacy) throw new UsageError(`${legacy.id}: ${LEGACY_K6_REASON}: ${legacyK6Hint(legacy.id)}`);
   const unbuilt = wanted.filter((f) => f.state !== "ok");
@@ -78,7 +78,7 @@ export async function cmdRun(argv) {
   const notRun = skipUnbuilt ? [] : wanted.filter((f) => !flows.includes(f)).map((f) => ({ id: f.id, title: f.title, reason: f.state }));
   if (!flows.length) {
     const missing = notRun.filter((f) => f.reason === "missing-script").map((f) => f.id);
-    throw new UsageError(missing.length ? `no scripts to run; flows without a script: ${missing.join(", ")} (write qa-assist/scripts/<id>.flow.mjs)` : "no flows selected");
+    throw new UsageError(missing.length ? `no scripts to run; flows without a script: ${missing.join(", ")} (write qagaze/scripts/<id>.flow.mjs)` : "no flows selected");
   }
 
   for (const f of flows) if (f.restart === "before") restartPlan(config, f.id); // config error: exit 2 before anything runs
@@ -93,7 +93,7 @@ export async function cmdRun(argv) {
   const reportsDir = path.join(qaDir, "reports");
   const runDir = path.join(reportsDir, "runs", runId);
   mkdirSync(path.join(runDir, "logs"), { recursive: true });
-  // live.jsonl exists before `latest` points here, so `qa-assist watch latest` never sees a half-made run.
+  // live.jsonl exists before `latest` points here, so `qagaze watch latest` never sees a half-made run.
   const live = new LiveLog(runDir, { runId, secrets, total: flows.length });
   const previousRun = readLatest(reportsDir);
   relinkLatest(reportsDir, runId);
@@ -132,7 +132,7 @@ export async function cmdRun(argv) {
   console.log(`run dir: ${runDir}`);
   if (run.reuse) console.log(c.yellow(`build run (reused state): ${reuseSwitches(run)}; not a QA result`));
   const onSignal = (sig) => {
-    // The harness runs in its own process group (so `qa-assist stop` can end it with its browser); take it down with us.
+    // The harness runs in its own process group (so `qagaze stop` can end it with its browser); take it down with us.
     if (currentFlow) killTree(currentFlow, "SIGTERM");
     process.exit(sig === "SIGINT" ? 130 : 143);
   };
@@ -141,9 +141,9 @@ export async function cmdRun(argv) {
   const unbuiltReasons = new Map(skipUnbuilt ? unbuilt.map((f) => [f.id, unbuiltReason(f)]) : []);
   for (const f of unbuilt.filter((f) => unbuiltReasons.has(f.id))) console.log(c.yellow(`${args.strict ? "error" : "skip"}: ${f.id}: ${unbuiltReasons.get(f.id)} (${f.state})${args.strict ? "; fails the gate (--strict)" : ""}`));
   for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) if (f.state === "stale" || f.state === "unstamped")
-    console.log(c.yellow(`warning: ${f.id}: script is ${f.state} (flow spec changed or never stamped); regenerate it and run \`qa-assist stamp ${f.id}\``));
+    console.log(c.yellow(`warning: ${f.id}: script is ${f.state} (flow spec changed or never stamped); regenerate it and run \`qagaze stamp ${f.id}\``));
   for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) if (f.state === "drift")
-    console.log(c.yellow(`warning: ${f.id}: script drift (its steps don't match flows/${path.basename(f.spec)}: ${f.drift[0]}); fix it and run \`qa-assist stamp ${f.id}\``));
+    console.log(c.yellow(`warning: ${f.id}: script drift (its steps don't match flows/${path.basename(f.spec)}: ${f.drift[0]}); fix it and run \`qagaze stamp ${f.id}\``));
 
   let app;
   let appStartMs = null;
@@ -156,7 +156,7 @@ export async function cmdRun(argv) {
     const outcomes = new Map(notRun.map((n) => [n.id, `not run: ${n.reason}`]));
     for (const [i, f] of flows.entries()) {
       live.flowBegin(f, i + 1);
-      const blocked = stopAllRequested(runDir) ? "run stopped (qa-assist stop --all)" : unbuiltReasons.get(f.id) ?? afterBlocker(f, outcomes);
+      const blocked = stopAllRequested(runDir) ? "run stopped (qagaze stop --all)" : unbuiltReasons.get(f.id) ?? afterBlocker(f, outcomes);
       if (!blocked && f.restart === "before") {
         const r = await restartApp(config, qaDir, runDir, app, { flowId: f.id, log: (m) => console.log(c.dim(m)) });
         app = r.handle;
@@ -201,7 +201,7 @@ export async function cmdRun(argv) {
   if (run.reuse) console.log(c.yellow(`build run (reused state): ${reuseSwitches(run)}; the final recorded run goes without it`));
   if (run.changedDuringRun.length) console.log(c.yellow(`warning: scripts changed during the run: ${run.changedDuringRun.join(", ")} (not a frozen run; run again for a result from the saved scripts)`));
   console.log(`report:  ${path.join(runDir, "report.html")}`);
-  console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every step, then write judgments.json and run \`qa-assist report\`)`);
+  console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every step, then write judgments.json and run \`qagaze report\`)`);
   const nb = notBuiltLine(run);
   if (nb) console.log(`\n${nb}`);
   if (exitCode) return exitCode;
@@ -235,8 +235,8 @@ export function parseExtraEnv(pairs, { only } = {}) {
     const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(p);
     if (!m) throw new UsageError(`--env ${p}: expected KEY=VALUE`);
     const [, k, v] = m;
-    if (SECRET_KEY.test(k)) throw new UsageError(`--env ${k}: looks like a secret (KEY, TOKEN, SECRET or PASSWORD in the name); it would be recorded in results.json. Put secrets in qa-assist/.env.qa`);
-    if (RESERVED_KEY.test(k)) throw new UsageError(`--env ${k}: set by qa-assist itself; use the run flags instead`);
+    if (SECRET_KEY.test(k)) throw new UsageError(`--env ${k}: looks like a secret (KEY, TOKEN, SECRET or PASSWORD in the name); it would be recorded in results.json. Put secrets in qagaze/.env.qa`);
+    if (RESERVED_KEY.test(k)) throw new UsageError(`--env ${k}: set by QAGaze itself; use the run flags instead`);
     out[k] = v;
   }
   const reuse = Object.keys(out).filter(isReuseKey);
@@ -280,7 +280,7 @@ export async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv =
     } else if (line.trim()) noise.push(stream === "stderr" ? `[stderr] ${line}` : line);
   };
   const { code, signal, timedOut } = await new Promise((resolve) => {
-    // Own process group: `qa-assist stop` and timeouts end the harness together with its browser.
+    // Own process group: `qagaze stop` and timeouts end the harness together with its browser.
     const child = spawn(process.execPath, [HARNESS, flow.script], { cwd: path.dirname(flow.script), env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
     currentFlow = child.pid;
     if (child.pid) writeFlowPid(runDir, child.pid, flow.id);
@@ -332,7 +332,7 @@ export async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv =
   let error;
   if (stopped) {
     status = "stopped";
-    error = `stopped by qa-assist stop${end ? "" : ` after ${events.filter((e) => e.type === "step").length} step(s)`}`;
+    error = `stopped by qagaze stop${end ? "" : ` after ${events.filter((e) => e.type === "step").length} step(s)`}`;
   } else if (timedOut) {
     status = "error";
     error = `flow timed out after ${Math.round(timeoutMs / 1000)}s (the runner ended it)`;

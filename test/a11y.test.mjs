@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, "..");
 const HARNESS = path.join(ROOT, "src", "harness.mjs");
 const SERVER = path.join(here, "fixtures", "app", "server.mjs");
-const CLI = path.join(ROOT, "bin", "qa-assist.mjs");
+const CLI = path.join(ROOT, "bin", "qagaze.mjs");
 const BUGS = "unlabelled-input,missing-alt";
 const ready = (await playwrightChromium()) || findBrowser({});
 const noBrowser = !ready && "no Chromium installed";
@@ -183,7 +183,7 @@ test("config: checks and browser.trace defaults, validation and harness env", ()
   assert.deepEqual(checksEnv(loadConfig(dir)), { QA_A11Y: "off", QA_A11Y_IMPACT: "serious", QA_TRACE: "off" });
   writeFileSync(path.join(dir, "qa.config.json"), JSON.stringify({ browser: { trace: "always" } }));
   assert.throws(() => loadConfig(dir), /browser\.trace/);
-  const tpl = JSON.parse(readFileSync(path.join(ROOT, "templates", "qa-assist", "qa.config.json"), "utf8"));
+  const tpl = JSON.parse(readFileSync(path.join(ROOT, "templates", "qagaze", "qa.config.json"), "utf8"));
   assert.deepEqual(tpl.checks, { a11y: "warn", a11yImpact: "serious" });
   assert.equal(tpl.browser.trace, "on-failure");
 });
@@ -196,7 +196,7 @@ test("cli: checks.a11y fail fails the gate, warn doesn't; browser.trace off keep
   cpSync(SERVER, path.join(repo, "server.mjs"));
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", QA_HEADED: "" } });
   assert.equal(qa("init", "--dir", repo).status, 0);
-  const qaDir = path.join(repo, "qa-assist");
+  const qaDir = path.join(repo, "qagaze");
   const cfgPath = path.join(qaDir, "qa.config.json");
   const base = JSON.parse(readFileSync(cfgPath, "utf8"));
   base.app = { ...base.app, baseUrl: `http://127.0.0.1:${port}`, start: `FIXTURE_BUGS=${BUGS} PORT=${port} PID_FILE=server.pid node server.mjs`, stop: "kill $(cat server.pid)", healthPath: "/healthz", startTimeoutSec: 20 };

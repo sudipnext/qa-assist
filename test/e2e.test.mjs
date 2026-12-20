@@ -13,7 +13,7 @@ import { readZip } from "../src/scrub.mjs";
 import { findBrowser } from "../src/util.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 const ready = (await playwrightChromium()) || findBrowser({});
 
 /** A free TCP port, so parallel suites (other worktrees) don't fight over a fixed one. */
@@ -28,17 +28,17 @@ const freePort = () =>
 
 test("init → run → judge → report", { skip: !ready && "no Chromium installed", timeout: 300_000 }, async () => {
   const port = await freePort();
-  const repo = mkdtempSync(path.join(os.tmpdir(), "qa-assist-e2e-"));
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-e2e-"));
   cpSync(path.join(here, "fixtures", "app", "server.mjs"), path.join(repo, "server.mjs"));
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", QA_HEADED: "" } });
 
   assert.equal(qa("init", "--dir", repo).status, 0);
-  const cfgPath = path.join(repo, "qa-assist", "qa.config.json");
+  const cfgPath = path.join(repo, "qagaze", "qa.config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
   cfg.app = { ...cfg.app, baseUrl: `http://127.0.0.1:${port}`, start: `PORT=${port} PID_FILE=server.pid node server.mjs`, stop: "kill $(cat server.pid)", healthPath: "/healthz", startTimeoutSec: 20 };
   writeFileSync(cfgPath, JSON.stringify(cfg));
-  writeFileSync(path.join(repo, "qa-assist", ".env.qa"), "QA_USER=qa@example.test\nQA_PASSWORD=correct-horse-battery\n");
-  cpSync(path.join(here, "fixtures", "repo"), path.join(repo, "qa-assist"), { recursive: true });
+  writeFileSync(path.join(repo, "qagaze", ".env.qa"), "QA_USER=qa@example.test\nQA_PASSWORD=correct-horse-battery\n");
+  cpSync(path.join(here, "fixtures", "repo"), path.join(repo, "qagaze"), { recursive: true });
   assert.equal(qa("stamp", "--all").status, 0);
   const listed = qa("flows");
   assert.deepEqual(listed.stdout.trim().split("\n").map((l) => l.split(/\s+/)[0]), ["login", "relogin", "settings", "after-settings", "smoke"]);
@@ -46,7 +46,7 @@ test("init → run → judge → report", { skip: !ready && "no Chromium install
 
   const run = qa("run");
   assert.equal(run.status, 1, run.stdout + run.stderr); // settings is meant to fail
-  const runDir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
+  const runDir = path.join(repo, "qagaze", "reports", readlinkSync(path.join(repo, "qagaze", "reports", "latest")));
   const r = JSON.parse(readFileSync(path.join(runDir, "results.json"), "utf8"));
   const byId = Object.fromEntries(r.flows.map((f) => [f.id, f]));
   assert.equal(r.run.flags.headed, false); // browser.headed defaults to false
@@ -108,18 +108,18 @@ test("init → run → judge → report", { skip: !ready && "no Chromium install
   const html = readFileSync(path.join(runDir, "report.html"), "utf8");
   assert.ok(html.includes("Settings 404") && html.includes(">Fail<"));
   assert.ok(html.includes('<a href="traces/settings.zip">'), "report links the trace");
-  assert.match(html, /qa-assist [\d.]+ · playwright \d/);
+  assert.match(html, /qagaze [\d.]+ · playwright \d/);
   assert.ok(html.includes("spec 3: Open Export and download the CSV") && html.includes("matches spec"));
-  // Bug ledger: the finding is a new bug in qa-assist/knowledge/bugs (committed, not gitignored).
+  // Bug ledger: the finding is a new bug in qagaze/knowledge/bugs (committed, not gitignored).
   assert.match(rep.stdout, /bug ledger: 1 new · 0 recurring · 0 regressed · 0 fixed since last run/);
   const ledger = JSON.parse(readFileSync(path.join(runDir, "ledger.json"), "utf8"));
-  const bugFile = path.join(repo, "qa-assist", ledger.findings[0].file);
+  const bugFile = path.join(repo, "qagaze", ledger.findings[0].file);
   assert.match(readFileSync(bugFile, "utf8"), /^---\nid: "?[0-9a-f]{12}"?\ntitle: "Settings 404"\nstatus: open\n/);
   assert.match(qa("bugs", "--status", "open").stdout, /open +major +Settings 404 \(settings\)/);
 
   // --fail-fast: a failed soft step ends the flow; without it the flow carries on.
-  writeFileSync(path.join(repo, "qa-assist", "flows", "soft.md"), "---\nid: soft\ntitle: Soft step\n---\n## Steps\n1. a soft check fails\n2. open home\n");
-  writeFileSync(path.join(repo, "qa-assist", "scripts", "soft.flow.mjs"), `import { flow, step, env } from "../lib/qa.mjs";
+  writeFileSync(path.join(repo, "qagaze", "flows", "soft.md"), "---\nid: soft\ntitle: Soft step\n---\n## Steps\n1. a soft check fails\n2. open home\n");
+  writeFileSync(path.join(repo, "qagaze", "scripts", "soft.flow.mjs"), `import { flow, step, env } from "../lib/qa.mjs";
 export default flow("Soft step", async ({ page }) => {
   await step("1. soft check", async () => { throw new Error("soft failure"); }, { soft: true, screenshot: false });
   await step("2. open home", async () => { await page.goto(env.url("/")); });
@@ -129,15 +129,15 @@ export default flow("Soft step", async ({ page }) => {
   const steps = (...flags) => {
     const res = qa("run", "--only", "soft", ...flags);
     assert.ok(res.status === 0 || res.status === 1, res.stdout + res.stderr);
-    const dir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
+    const dir = path.join(repo, "qagaze", "reports", readlinkSync(path.join(repo, "qagaze", "reports", "latest")));
     return JSON.parse(readFileSync(path.join(dir, "results.json"), "utf8")).flows[0].steps.map((s) => `${s.index}:${s.status}`);
   };
   assert.deepEqual(steps(), ["1:failed", "2:passed"]);
   assert.deepEqual(steps("--fail-fast"), ["1:failed"]);
 
   // Build-only reuse switch: --env reaches the script's env; step({ skip }) records one step as skipped and the flow goes on.
-  writeFileSync(path.join(repo, "qa-assist", "flows", "reuse.md"), "---\nid: reuse\ntitle: Reuse switch\n---\n## Steps\n1. make the costly item\n2. open home\n");
-  writeFileSync(path.join(repo, "qa-assist", "scripts", "reuse.flow.mjs"), `import { flow, step, env, note } from "../lib/qa.mjs";
+  writeFileSync(path.join(repo, "qagaze", "flows", "reuse.md"), "---\nid: reuse\ntitle: Reuse switch\n---\n## Steps\n1. make the costly item\n2. open home\n");
+  writeFileSync(path.join(repo, "qagaze", "scripts", "reuse.flow.mjs"), `import { flow, step, env, note } from "../lib/qa.mjs";
 const REUSE = env.get("QA_REUSE_ITEM", "");
 export default flow("Reuse switch", async ({ page }) => {
   await step("1. make the costly item", async () => { throw new Error("ran although reused"); }, { skip: REUSE && "reusing item " + REUSE, screenshot: false });
@@ -148,7 +148,7 @@ export default flow("Reuse switch", async ({ page }) => {
   const reuse = qa("run", "--only", "reuse", "--env", "QA_REUSE_ITEM=abc", "--env", "ITEM_SIZE=3");
   assert.equal(reuse.status, 0, reuse.stdout + reuse.stderr);
   assert.match(reuse.stdout, /– 01 1\. make the costly item 0\.0s {2}skipped: reusing item abc/);
-  const reuseDir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
+  const reuseDir = path.join(repo, "qagaze", "reports", readlinkSync(path.join(repo, "qagaze", "reports", "latest")));
   const rr = JSON.parse(readFileSync(path.join(reuseDir, "results.json"), "utf8"));
   assert.equal(rr.flows[0].status, "passed");
   assert.deepEqual(rr.flows[0].steps.map((s) => `${s.index}:${s.status}`), ["1:skipped", "2:passed"]);

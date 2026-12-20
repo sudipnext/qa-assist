@@ -1,4 +1,4 @@
-// Built-in flow for `qa-assist crawl`. Shipped in the package and run by the same harness as a
+// Built-in flow for `qagaze crawl`. Shipped in the package and run by the same harness as a
 // repo's flow scripts (src/harness.mjs), so every page gets the same evidence as a step: a
 // viewport screenshot, URL, title, visible text, console errors and failed requests.
 //
