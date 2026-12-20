@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isUp, restartPlan } from "./app.mjs";
 import { K6_EXT, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, SCRIPT_EXT, stampScript } from "./flows.mjs";
+import { ensureKnowledge, migrateNotes } from "./recall.mjs";
 import { playwrightChromium, playwrightVersion, resolveBrowser } from "./run.mjs";
 import { c, displayCheck, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, resolveHeaded, SECRET_KEY_RE, UsageError } from "./util.mjs";
 
@@ -28,9 +29,11 @@ Creates <repo>/qa-assist/ (config, agent instructions, flow runtime, flow templa
   const qaDir = path.join(root, QA_DIR_NAME);
   const created = [];
   const kept = [];
+  const migrated = migrateNotes(qaDir);
   copyTree(TEMPLATE_DIR, qaDir, (rel, from, to) => {
     const shown = rel.replace(/(^|\/)_gitignore$/, "$1.gitignore");
-    if (existsSync(to) && !args.force) return kept.push(shown), false;
+    // The knowledge store is the repo's own record: --force never overwrites it.
+    if (existsSync(to) && (!args.force || rel.split(path.sep)[0] === "knowledge")) return kept.push(shown), false;
     created.push(shown);
     return true;
   });
@@ -51,7 +54,8 @@ Creates <repo>/qa-assist/ (config, agent instructions, flow runtime, flow templa
 
   console.log(`${c.green("✓")} ${path.relative(process.cwd(), qaDir) || "."}/  (qa-assist ${PKG.version})`);
   for (const f of created) console.log(`  + ${f}`);
-  if (kept.length) console.log(c.dim(`  kept ${kept.length} existing file(s); use --force to overwrite`));
+  if (migrated) console.log(`  ${migrated}`);
+  if (kept.length) console.log(c.dim(`  kept ${kept.length} existing file(s); use --force to overwrite (knowledge/ is never overwritten)`));
   if (args["link-agents"]) linkAgents(root);
   console.log(`
 Next (or ask your agent: "start QA": it works these out from the repo and asks you once):
@@ -96,7 +100,7 @@ function copyTree(from, to, shouldWrite) {
 
 export function cmdUpdate(argv) {
   const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log("qa-assist update\n\nRefresh the files qa-assist owns: " + MANAGED.join(", ") + "\nRemoves lib/qa.js, the k6 runtime of qa-assist < 0.6."), 0;
+  if (args.help) return console.log("qa-assist update\n\nRefresh the files qa-assist owns: " + MANAGED.join(", ") + "\nRemoves lib/qa.js, the k6 runtime of qa-assist < 0.6.\nAdd the knowledge/ files this version expects (never overwriting); NOTES.md moves to knowledge/lessons.md."), 0;
   const qaDir = findQaDir();
   const old = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : "?";
   for (const rel of MANAGED) {
@@ -110,6 +114,9 @@ export function cmdUpdate(argv) {
     rmSync(legacyLib);
     console.log(`  - lib/qa.js (the k6 runtime; flow scripts import lib/qa.mjs now)`);
   }
+  const migrated = migrateNotes(qaDir);
+  if (migrated) console.log(`  ${migrated.startsWith("NOTES.md →") ? "→" : c.yellow("!")} ${migrated}`);
+  for (const rel of ensureKnowledge(qaDir, TEMPLATE_DIR)) console.log(`  + ${rel}`);
   writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
   console.log(`${c.green("✓")} qa-assist ${old} → ${PKG.version}`);
   const legacy = listFlows(qaDir).filter((f) => f.state === "legacy-k6");

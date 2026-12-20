@@ -46,5 +46,11 @@
     "/favicon.ico"
   ],
   "redactEnv": [],
-  "flowTimeout": "10m"
+  "flowTimeout": "10m",
+  "knowledge": {
+    "recallLines": 150,
+    "recallLessons": 30,
+    "archiveAfterRuns": 10,
+    "lessonsMaxLines": 80
+  }
 }

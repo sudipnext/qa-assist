@@ -1,7 +1,9 @@
 // report.html (self-contained page next to its screenshots) + judgments.json validation.
-import { existsSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { c, findQaDir, parseArgs, readJson, UsageError } from "./util.mjs";
+import { c, parseArgs, readJson, resolveRunDir } from "./util.mjs";
+import { LEDGER_LABEL, ledgerLine, ledgerMarkdown, ledgerSkipReason, qaDirOfRun, updateLedger, withBlock, withLedgerBlock } from "./knowledge.mjs";
+import { decisionsLine, decisionsMarkdown, loadDecisions, reviewLines, ruleFindings, WONTFIX_KINDS } from "./decisions.mjs";
 
 export const VERDICTS = ["pass", "pass-with-issues", "fail", "inconclusive"];
 export const SEVERITIES = ["blocker", "major", "minor", "info"];
@@ -12,44 +14,38 @@ const MATCHES_SPEC = ["yes", "no"];
 
 export const REPORT_HELP = `qa-assist report [run-dir]
 
-Validate <run>/judgments.json (written by the agent) and rebuild <run>/report.html.
+Validate <run>/judgments.json (written by the agent), rebuild <run>/report.html and update the bug
+ledger in qa-assist/knowledge/bugs (new, recurring, regressed; open bugs whose flow passed → fixed).
+Findings an active decision in qa-assist/knowledge/decisions matches get \`suppressed: <decision id>\`
+in judgments.json and move to "Accepted by decisions": they don't count toward the findings or the
+verdict. A failed scripted check is never suppressed (the gate is facts); it gets \`decision: <id>\`.
 Default run: qa-assist/reports/latest. Exit 2 if judgments.json is invalid.`;
 
 export function cmdReport(argv) {
   const args = parseArgs(argv, { help: "bool", open: "bool" });
   if (args.help) return console.log(REPORT_HELP), 0;
   const runDir = resolveRunDir(args._[0]);
-  const { errors, warnings } = buildReport(runDir);
+  const { errors, warnings, ledger, decisions } = buildReport(runDir);
   for (const w of warnings) console.log(c.yellow(`warning: ${w}`));
   for (const e of errors) console.log(c.red(`error: ${e}`));
+  if (ledger) console.log(`bug ledger: ${ledgerLine(ledger)} (qa-assist bugs)`);
+  if (decisions?.all.length) {
+    console.log(`decisions: ${decisionsLine(decisions.ruled, decisions.all)} (qa-assist decisions)`);
+    for (const x of reviewLines(decisions.all)) console.log(c.yellow(`decision to review: ${x.replace(/`/g, "")}`));
+  }
   console.log(`report: ${path.join(runDir, "report.html")}`);
   const nb = notBuiltLine(JSON.parse(readFileSync(path.join(runDir, "results.json"), "utf8")).run);
   if (nb) console.log(nb);
   return errors.length ? 2 : 0;
 }
 
-/** A run dir from a path, `latest` or nothing (latest). `marker`: the file a usable run dir has. */
-export function resolveRunDir(arg, { marker = "results.json" } = {}) {
-  if (arg && arg !== "latest") {
-    const p = path.resolve(arg);
-    if (!existsSync(path.join(p, marker))) throw new UsageError(`${p} is not a run dir (no ${marker})`);
-    return p;
-  }
-  const qaDir = findQaDir();
-  const latest = path.join(qaDir, "reports", "latest");
-  let target;
-  try {
-    target = path.resolve(path.dirname(latest), readlinkSync(latest));
-  } catch {
-    const txt = latest + ".txt";
-    if (existsSync(txt)) target = path.join(qaDir, "reports", "runs", readFileSync(txt, "utf8").trim());
-  }
-  if (!target || !existsSync(path.join(target, marker))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
-  return target;
-}
+export { resolveRunDir };
 
-/** Check the agent's judgments against the run. Returns { errors, warnings }. */
-export function validateJudgments(j, results, runDir) {
+/**
+ * Check the agent's judgments against the run. Returns { errors, warnings }. `suppressed`: indexes of findings
+ * an active decision accepts; they don't push the verdict (the gate rules still apply in full).
+ */
+export function validateJudgments(j, results, runDir, { suppressed = new Set() } = {}) {
   const errors = [];
   const warnings = [];
   const flows = new Map(results.flows.map((f) => [f.id, f]));
@@ -64,8 +60,9 @@ export function validateJudgments(j, results, runDir) {
     errors.push(`verdict "${j.verdict}" not allowed: the gate failed (scripted checks are facts). Use "fail", or "inconclusive" when every failure is a test bug, environment or flaky`);
   if (results.gate.status === "stopped" && (j.verdict === "pass" || j.verdict === "pass-with-issues"))
     errors.push(`verdict "${j.verdict}" not allowed: a flow was stopped before it finished. Rerun it, or use "inconclusive"`);
-  if (findings.some((f) => f.severity === "blocker") && j.verdict !== "fail") errors.push('a blocker finding requires verdict "fail"');
-  if (j.verdict === "pass" && findings.some((f) => f.severity === "major")) errors.push('verdict "pass" with a major finding: use "pass-with-issues" or "fail"');
+  const counted = findings.filter((f, i) => !suppressed.has(i));
+  if (counted.some((f) => f?.severity === "blocker") && j.verdict !== "fail") errors.push('a blocker finding requires verdict "fail"');
+  if (j.verdict === "pass" && counted.some((f) => f?.severity === "major")) errors.push('verdict "pass" with a major finding: use "pass-with-issues" or "fail"');
 
   findings.forEach((f, i) => {
     const at = `findings[${i}]${f?.title ? ` "${String(f.title).slice(0, 50)}"` : ""}`;
@@ -125,14 +122,66 @@ export function buildReport(runDir, { quiet = false } = {}) {
     } catch (e) {
       errors.push(`judgments.json is not valid JSON: ${e.message}`);
     }
-    if (judgments) ({ errors, warnings } = validateJudgments(judgments, results, runDir));
   } else if (!quiet) warnings.push("no judgments.json yet: the report shows scripted results only");
+
+  // Decisions (qa-assist/knowledge/decisions): the user's rulings, applied before the verdict rules.
+  const qaDir = qaDirOfRun(runDir);
+  const all = qaDir ? loadDecisions(qaDir) : [];
+  const ruled = judgments && Array.isArray(judgments.findings) ? ruleFindings(all, judgments.findings, results) : [];
+  if (judgments && !errors.length) {
+    const suppressed = new Set(ruled.flatMap((r, i) => (r?.suppressed ? [i] : [])));
+    ({ errors, warnings } = validateJudgments(judgments, results, runDir, { suppressed }));
+  }
   warnings.push(...frozenWarnings(results.run));
+  for (const d of all.filter((x) => x.error)) warnings.push(`decision ${d.rel} is ignored: ${d.error}`);
+  const decisions = { all, ruled };
+
+  // Bug ledger (qa-assist/knowledge/bugs): updated once the judgments validate; build runs never touch it.
+  let ledger = null;
+  if (judgments && !errors.length) {
+    markDecisions(path.join(runDir, "judgments.json"), judgments, ruled);
+    const skip = ledgerSkipReason(results.run);
+    if (skip) warnings.push(`${skip}: the bug ledger (knowledge/bugs) was not updated`);
+    else if (qaDir) {
+      const decided = new Map(ruled.filter((r) => r && WONTFIX_KINDS.has(r.decision.meta.kind)).map((r) => [r.fingerprint, r.decision.id]));
+      ledger = updateLedger({ qaDir, runDir, results, judgments, decided });
+      updateMarkdown(path.join(runDir, "report.md"), (md) => withLedgerBlock(md, ledgerMarkdown(ledger, judgments.findings)));
+    }
+  }
+  // The decisions block: always in report.md / summary.md once there are decisions, so nothing disappears silently.
+  if (all.length || judgments?.findings?.some?.((f) => f?.suppressed || f?.decision)) {
+    const block = decisionsMarkdown(errors.length ? [] : ruled, judgments?.findings ?? [], all);
+    for (const name of ["report.md", "summary.md"]) updateMarkdown(path.join(runDir, name), (md) => withBlock(md, block, "decisions"));
+  }
 
   const prevJ = results.run.previousRun ? readJson(path.join(runDir, "..", results.run.previousRun, "judgments.json")) : null;
   const prevKeys = new Set((prevJ?.findings ?? []).map(findingKey));
-  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors }));
-  return { errors, warnings };
+  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors, ledger, decisions: { all, ruled: errors.length ? [] : ruled } }));
+  return { errors, warnings, ledger, decisions };
+}
+
+function updateMarkdown(file, edit) {
+  if (!existsSync(file)) return;
+  const md = readFileSync(file, "utf8");
+  const next = edit(md);
+  if (next !== md) writeFileSync(file, next);
+}
+
+/**
+ * Write the CLI-owned decision fields into judgments.json: `suppressed: <id>` on a finding an active decision
+ * accepts, `decision: <id>` on a failed check one matches (shown, never suppressed). Stale ones are removed.
+ */
+function markDecisions(file, j, ruled) {
+  const before = JSON.stringify(j.findings);
+  j.findings.forEach((f, i) => {
+    if (!f || typeof f !== "object") return;
+    delete f.suppressed;
+    delete f.decision;
+    const r = ruled[i];
+    if (r?.suppressed) f.suppressed = r.decision.id;
+    else if (r) f.decision = r.decision.id;
+  });
+  if (JSON.stringify(j.findings) !== before) writeFileSync(file, JSON.stringify(j, null, 2) + "\n");
 }
 
 /** Why a run isn't frozen (a reuse switch, scripts changed mid-run, or unbuilt scripts ran). Old runs: none. */
@@ -209,40 +258,69 @@ const VERDICT_TONE = { pass: "ok", "pass-with-issues": "warn", fail: "bad", inco
 const SOURCE_LABEL = { check: "scripted check failed", agent: "agent-judged", network: "from captured requests", console: "from console errors" };
 const SEV_TONE = { blocker: "bad", major: "warn", minor: "neutral", info: "neutral" };
 
-function html(r, j, { prevKeys, hasPrev, errors }) {
+function html(r, j, { prevKeys, hasPrev, errors, ledger, decisions }) {
   const run = r.run;
   const allSteps = r.flows.flatMap((f) => f.steps.map((s) => ({ f, s })));
   const slowest = allSteps.reduce((a, b) => (!a || b.s.ms > a.s.ms ? b : a), null);
   const stepJ = new Map((j?.steps ?? []).map((s) => [`${s.flow}#${s.step}`, s]));
-  const findings = [...(j?.findings ?? [])].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
+  const ledgerOf = new Map((j?.findings ?? []).map((f, i) => [f, ledger?.findings[i] ?? null]));
+  const ruleOf = new Map((j?.findings ?? []).map((f, i) => [f, decisions.ruled[i] ?? null]));
+  const bySeverity = (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
+  // Findings an active decision accepts leave the findings list and its tally; failed checks never do.
+  const findings = (j?.findings ?? []).filter((f) => !ruleOf.get(f)?.suppressed).sort(bySeverity);
+  const accepted = (j?.findings ?? []).filter((f) => ruleOf.get(f)?.suppressed).sort(bySeverity);
   const sevCount = (s) => findings.filter((f) => f.severity === s).length;
   const verdict = j?.verdict;
   const badge = verdict
     ? `<span class="pill big ${VERDICT_TONE[verdict]}">${VERDICT_LABEL[verdict]}</span>`
     : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${r.gate.status === "passed" ? "Checks passed · not judged yet" : r.gate.status === "stopped" ? "Run stopped · not judged yet" : "Checks failed · not judged yet"}</span>`;
   const isNew = (f) => hasPrev && !prevKeys.has(findingKey(f));
+  const LEDGER_TONE = { new: "accent", recurring: "neutral", regressed: "bad" };
+  // With a ledger, its status is the pill (test-bug / environment findings get none); without one, "New" vs the last run.
+  const ledgerPill = (x) =>
+    !ledger ? null : x ? `<span class="pill ${LEDGER_TONE[x.status]}" title="${esc(x.file)}">${LEDGER_LABEL[x.status]}${x.status === "recurring" && x.seenCount > 1 ? ` ×${x.seenCount}` : ""}</span>` : "";
+  const fixedBox = ledger?.fixed.length
+    ? `<div class="card"><div class="head"><b>Fixed since last run</b><span class="lbl small">bug ledger: knowledge/bugs</span></div>${ledger.fixed
+        .map((b) => `<div class="row"><span class="pill ok">Fixed</span><div class="grow"><div>${esc(b.title)}</div><div class="lbl small">${esc([b.flows.join(", "), b.file].filter(Boolean).join(" · "))}</div></div></div>`)
+        .join("")}</div>`
+    : "";
 
   const card = (label, value, sub = "") => `<div class="metric"><div class="lbl">${label}</div><div class="val">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const metrics = [
     card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}${Object.entries(r.gate.checks ?? {}).filter(([, x]) => x.failed).map(([k]) => ` · ${k}`).join("")}</span>`),
-    j ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, "blocker · major · minor") : card("Findings", "–", "waiting for the agent"),
-    r.diff
+    j
+      ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, `blocker · major · minor · ${accepted.length} accepted by decisions`)
+      : card("Findings", "–", "waiting for the agent"),
+    ledger
+      ? card("Vs last run", `+${ledger.counts.new}`, `new · ${ledger.counts.recurring} recurring · ${ledger.counts.regressed ? `<span class="t-bad">${ledger.counts.regressed} regressed</span>` : "0 regressed"} · <span class="t-ok">${ledger.counts.fixed} fixed</span>`)
+      : r.diff
       ? card("Vs last run", `+${r.diff.newFailures.length}`, `new failures · <span class="t-ok">${r.diff.fixed.length} fixed</span>`)
       : card("Vs last run", "–", "first run"),
     slowest ? card("Slowest step", sec(slowest.s.ms), esc(`${slowest.f.id} › ${slowest.s.name}`)) : card("Slowest step", "–"),
   ].join("");
 
+  const decisionNote = (d, shown) =>
+    `<div class="small ${shown ? "t-warn" : "lbl"}">${shown ? "Decision (not applied: a failed scripted check is never suppressed, the gate is facts): " : "Decision: "}<b>${esc(d.meta.kind)}</b>${d.meta.expires ? ` until ${esc(d.meta.expires)}` : ""} · ${esc(d.meta.reason ?? "")} · <span class="mono">${esc(d.rel)}</span></div>`;
+  const findingRow = (f) => {
+    const ev = (f.evidence ?? []).find((e) => /\.(png|jpe?g|webp)$/i.test(e));
+    const where = [f.flow && (f.step != null ? `${f.flow} › #${f.step} ${r.flows.find((x) => x.id === f.flow)?.steps.find((s) => s.index === f.step)?.name ?? ""}` : f.flow), f.category, SOURCE_LABEL[f.source]].filter(Boolean).join(" · ");
+    const rule = ruleOf.get(f);
+    return `<div class="row"><span class="pill ${rule?.suppressed ? "neutral" : SEV_TONE[f.severity]}">${esc(cap(f.severity))}</span>
+<div class="grow"><div>${esc(f.title)}</div><div class="lbl small">${esc(where)}</div>${rule ? decisionNote(rule.decision, !rule.suppressed) : ""}${f.detail ? `<details><summary class="lbl small">details</summary><div class="small pre">${esc(f.detail)}</div></details>` : ""}</div>
+${ledgerPill(ledgerOf.get(f)) ?? (isNew(f) ? `<span class="pill accent">New</span>` : "")}${ev ? `<img class="thumb" src="${esc(ev)}" alt="evidence" loading="lazy">` : ""}</div>`;
+  };
   const findingRows = findings.length
-    ? findings
-        .map((f) => {
-          const ev = (f.evidence ?? []).find((e) => /\.(png|jpe?g|webp)$/i.test(e));
-          const where = [f.flow && (f.step != null ? `${f.flow} › #${f.step} ${r.flows.find((x) => x.id === f.flow)?.steps.find((s) => s.index === f.step)?.name ?? ""}` : f.flow), f.category, SOURCE_LABEL[f.source]].filter(Boolean).join(" · ");
-          return `<div class="row"><span class="pill ${SEV_TONE[f.severity]}">${esc(cap(f.severity))}</span>
-<div class="grow"><div>${esc(f.title)}</div><div class="lbl small">${esc(where)}</div>${f.detail ? `<details><summary class="lbl small">details</summary><div class="small pre">${esc(f.detail)}</div></details>` : ""}</div>
-${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thumb" src="${esc(ev)}" alt="evidence" loading="lazy">` : ""}</div>`;
-        })
-        .join("")
-    : `<div class="lbl small">${j ? "No findings." : "The agent hasn't judged this run yet. Scripted results are below."}</div>`;
+    ? findings.map(findingRow).join("")
+    : `<div class="lbl small">${j ? (accepted.length ? "No findings outside the ones accepted by decisions." : "No findings.") : "The agent hasn't judged this run yet. Scripted results are below."}</div>`;
+  const acceptedBox = accepted.length
+    ? `<div class="card" id="accepted"><div class="head"><b>Accepted by decisions (${accepted.length})</b><span class="lbl small">not counted in the findings or the verdict · knowledge/decisions</span></div>${accepted.map(findingRow).join("")}</div>`
+    : "";
+  const review = decisions.all.filter((d) => d.expired || d.error);
+  const reviewBox = review.length
+    ? `<div class="card warnbox" id="decisions-review"><div class="head"><b>Decisions to review (${review.length})</b><span class="lbl small">no longer applied: renew, change or delete them (qa-assist decisions)</span></div>${review
+        .map((d) => `<div class="row"><span class="pill warn">${d.error ? "Invalid" : `Expired ${esc(d.meta.expires)}`}</span><div class="grow"><div>${esc(d.meta.title ?? d.id)}</div><div class="lbl small">${esc(d.error ?? `${d.meta.kind} · ${d.meta.reason ?? ""}`)} · <span class="mono">${esc(d.rel)}</span></div></div></div>`)
+        .join("")}</div>`
+    : "";
 
   const flowCards = r.flows
     .map((f) => {
@@ -306,8 +384,8 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
 <div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
-<div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
-${crawlCard}${flowCards}${net}${notRun}${notBuilt}
+<div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity${j ? ` · ${accepted.length} accepted by decisions${accepted.length ? ` (<a href="#accepted">below</a>)` : ""}` : ""}</span></div>${findingRows}</div>
+${acceptedBox}${reviewBox}${fixedBox}${crawlCard}${flowCards}${net}${notRun}${notBuilt}
 <div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.engine ?? "")}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
