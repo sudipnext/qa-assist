@@ -148,7 +148,8 @@ export default flow("User signs in", async ({ page }) => {
 Playwright page. Every `step()` saves a screenshot as soon as it ends (the viewport as a JPEG, `NN-<step>.jpg` or
 `NN-<step>-FAILED.jpg`; `screenshot: "full"` for the whole page), with password and key fields blacked
 out. It also records the URL, title, visible text, console errors, failed requests and timing. A flow that
-failed keeps its Playwright trace (`traces/<flow>.zip`; open it with `npx playwright show-trace`). The full helper reference is in
+failed keeps its Playwright trace (`traces/<flow>.zip`; open it with `npx playwright show-trace`). The
+full helper reference is in
 [`templates/qa-assist/AGENTS.md`](templates/qa-assist/AGENTS.md).
 
 **Scripts follow the flow.** Each numbered flow step is exactly one `step()` titled with the same number

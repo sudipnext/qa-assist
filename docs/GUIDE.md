@@ -102,9 +102,9 @@ qa-assist doctor
 ## 3. Writing flows
 
 A flow is one Markdown file in `qa-assist/flows/`, describing **one whole user journey**, start to
-finish, in plain language. You own these files. The agent turns each into `qa-assist/scripts/<id>.flow.mjs`
-(a Playwright script on `qa-assist/lib/qa.mjs`)
-and keeps the script in sync whenever you edit the flow.
+finish, in plain language. You own these files. The agent turns each into
+`qa-assist/scripts/<id>.flow.mjs` (a Playwright script on `qa-assist/lib/qa.mjs`) and keeps the script
+in sync whenever you edit the flow.
 
 There are two ways to get one:
 
@@ -239,7 +239,8 @@ its results can't be "fixed" mid-run.
    refreshes those scripts (see *Scripts follow your flow* below).
 2. It runs each new script on its own (`qa-assist run --only <id> --fail-fast`), watching it live (see
    *Watching a run* below). When the script is wrong (a selector, timing, a missed choice) it looks at
-   the screenshot, the flow's Playwright trace and the app's source, fixes the script, stamps it and reruns that flow, up to 5 times.
+   the screenshot, the flow's Playwright trace and the app's source, fixes the script, stamps it and
+   reruns that flow, up to 5 times.
    A failure that is the app's stays a failure: that's a finding for the QA run, not something to fix.
 3. **Paid or slow flows are built cheaply.** The agent reads your repo before the first run and maps
    every step of the flow to the real page and element (with a step → element map in the script's
@@ -257,8 +258,8 @@ its results can't be "fixed" mid-run.
    rebuild`. Skipped flows don't fail the run (exit 0 unless a check really failed); in CI, `--strict`
    makes them fail the gate.
 2. `qa-assist run` starts the app if needed and runs every script once in Chromium with Playwright
-   (headless unless you chose headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
-   screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
+   (headless unless you chose headed), which takes seconds per flow. A failing flow doesn't stop the
+   others. It records a screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
    step as it ends, and ends with the wall-clock time per flow and in total. No `--fail-fast`, no script
    edits, no reuse switch and no reruns to get a pass: if a script or flow file changes during the run, the run is marked
    not frozen and the report warns "scripts changed during the run". Flows that change a setting put it

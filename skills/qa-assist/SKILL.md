@@ -6,7 +6,8 @@ description: "Browser QA for any web app with Playwright scripts that you write 
 # qa-assist
 
 The repo's QA lives in `qa-assist/`. People write **what** to test in `qa-assist/flows/*.md`; you write the
-Playwright flow scripts (`qa-assist/scripts/<id>.flow.mjs`), run them with the `qa-assist` CLI, judge the screenshots and write the report.
+Playwright flow scripts (`qa-assist/scripts/<id>.flow.mjs`), run them with the `qa-assist` CLI, judge
+the screenshots and write the report.
 
 Work it out yourself and ask the user as little as possible: discover from the repo, pick a sensible
 default, act, and say what you chose in your next summary.
