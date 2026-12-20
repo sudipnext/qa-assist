@@ -155,4 +155,17 @@ test("qa-assist crawl on the fixture app", { skip: !ready && "no Chromium instal
   // Usage errors exit 2.
   assert.equal(qa("crawl", "--depth", "x").status, 2);
   assert.equal(qa("crawl", "--start", "https://example.com/").status, 2);
+
+  // Accessibility checks and page budgets cover crawled pages too (warn by default: the gate passes).
+  useApp("missing-alt,slow-page");
+  const checked = qa("crawl");
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  const k = latest().r;
+  assert.equal(k.gate.checks.a11y.mode, "warn");
+  const alt = k.flows[0].a11y.find((v) => v.id === "image-alt");
+  assert.ok(alt, JSON.stringify(k.flows[0].a11y));
+  assert.match(k.flows[0].steps.find((s) => s.index === alt.step).name, / \/about$/);
+  assert.equal(k.gate.checks.budgets.mode, "warn");
+  assert.deepEqual(k.flows[0].budgets.map((b) => b.name), ["consoleErrors", "failedRequests", "lcpMs", "cls"]);
+  // A crawl step ends once the page has loaded, so content painted seconds later (slow-page) isn't in its LCP.
 });

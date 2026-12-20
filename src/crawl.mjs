@@ -123,6 +123,9 @@ export async function cmdCrawl(argv) {
     previousRun,
     restarts: [],
     flags: { headed, crawl: settings },
+    // The same automatic checks and page budgets as `run`: every crawled page is a step.
+    checks: config.checks,
+    budgets: config.budgets,
     scripts: {},
     unbuilt: [],
     notBuilt: [],
