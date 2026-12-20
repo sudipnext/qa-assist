@@ -13,7 +13,7 @@
 //   broken-link       / (Site nav)       a "Careers" link to /careers, which is a 404    crawl
 //   console-error     /blog              an inline script throws (uncaught TypeError)    crawl
 //   api-500           /pricing           its fetch to /api/plans returns 500             crawl
-//   unlabelled-input  /contact           the phone input has no label (placeholder only) a11y
+//   unlabelled-input  /contact           the phone input has no label, no placeholder    a11y
 //   missing-alt       /about             the team photo <img> has no alt                 a11y
 //   slow-page         /help              main content renders after ~3.5 s (LCP > 2.5 s) budgets
 //   layout-shift      /blog/hello-week   a banner is inserted above the article after    budgets
@@ -33,7 +33,7 @@ const BUGS = new Set(requested.includes("all") ? BUG_NAMES : requested);
 for (const b of BUGS) if (!BUG_NAMES.includes(b)) console.error(`tinyapp: unknown FIXTURE_BUGS entry "${b}" (known: ${BUG_NAMES.join(", ")})`);
 const bug = (name) => BUGS.has(name);
 
-const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><title>${title} · Tinyapp</title>
+const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title} · Tinyapp</title>
 <style>body{font:16px system-ui;margin:0}header{background:#222;color:#fff;padding:12px 20px}main{padding:20px}
 .err{color:#b00}.card{border:1px solid #ddd;border-radius:8px;padding:16px;max-width:420px}</style></head>
 <body><header>Tinyapp <nav style="display:inline;margin-left:16px"><a style="color:#fff" href="/">Home</a> · <a style="color:#fff" href="/dashboard">Dashboard</a></nav></header><main>${body}</main></body></html>`;
@@ -78,7 +78,7 @@ const sitePages = {
   "/contact": () =>
     page("Contact", `<h1>Contact</h1><form method="post" action="/contact">
 <p><label>Name <input name="name"></label></p><p><label>Email <input name="email" type="email"></label></p>
-<p>${bug("unlabelled-input") ? `<input name="phone" type="tel" placeholder="Phone">` : `<label>Phone <input name="phone" type="tel" placeholder="Phone"></label>`}</p>
+<p>${bug("unlabelled-input") ? `Phone <input name="phone" type="tel">` : `<label>Phone <input name="phone" type="tel" placeholder="Phone"></label>`}</p>
 <p><label>Message <textarea name="message"></textarea></label></p><button type="submit">Send</button></form><p><a href="/">Back home</a></p>`),
   "/help": () => {
     const content = `<h1 style="font-size:48px">Help centre</h1>${paras(6, "Find answers about plans, tasks, exports and your account. ")}<p><a href="/">Back home</a></p>`;

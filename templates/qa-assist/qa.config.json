@@ -16,7 +16,12 @@
       "height": 900
     },
     "executablePath": "",
-    "headed": false
+    "headed": false,
+    "trace": "on-failure"
+  },
+  "checks": {
+    "a11y": "warn",
+    "a11yImpact": "serious"
   },
   "maskSelectors": [],
   "ignoreRequests": [

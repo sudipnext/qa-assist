@@ -47,6 +47,8 @@ export function loadConfig(qaDir) {
     throw new UsageError(`${p}: ${e.message}`);
   }
   const app = raw.app ?? {};
+  const trace = raw.browser?.trace;
+  if (trace !== undefined && trace !== "on-failure" && trace !== "off") throw new UsageError(`${p}: browser.trace must be "on-failure" or "off" (got ${JSON.stringify(trace)})`);
   return {
     ...raw,
     app: {
@@ -59,13 +61,31 @@ export function loadConfig(qaDir) {
       logs: app.logs ?? "",
       cwd: app.cwd ?? "..",
     },
-    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, ...(raw.browser ?? {}) },
+    browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, trace: "on-failure", ...(raw.browser ?? {}) },
+    checks: loadChecks(raw.checks, p),
     maskSelectors: raw.maskSelectors ?? [],
     flowTimeout: raw.flowTimeout ?? "10m",
     redactEnv: raw.redactEnv ?? [],
     // Failed requests whose URL contains one of these strings are left out of the evidence.
     ignoreRequests: raw.ignoreRequests ?? ["/favicon.ico"],
   };
+}
+
+/** axe-core impact levels, lowest first. */
+export const A11Y_IMPACTS = ["minor", "moderate", "serious", "critical"];
+/** How a check counts: "fail" fails the gate, "warn" only counts and lists, "off" doesn't run it. */
+export const CHECK_MODES = ["warn", "fail", "off"];
+
+/**
+ * qa.config.json `checks`: automatic checks on every step, beyond the script's assertions.
+ *   a11y        "warn" (default) | "fail" | "off": axe-core after each step
+ *   a11yImpact  the lowest impact that counts: minor < moderate < serious (default) < critical
+ */
+export function loadChecks(raw = {}, file = "qa.config.json") {
+  const checks = { a11y: "warn", a11yImpact: "serious", ...(raw ?? {}) };
+  if (!CHECK_MODES.includes(checks.a11y)) throw new UsageError(`${file}: checks.a11y must be ${CHECK_MODES.join(", ")} (got ${JSON.stringify(checks.a11y)})`);
+  if (!A11Y_IMPACTS.includes(checks.a11yImpact)) throw new UsageError(`${file}: checks.a11yImpact must be ${A11Y_IMPACTS.join(", ")} (got ${JSON.stringify(checks.a11yImpact)})`);
+  return checks;
 }
 
 /** Parse a dotenv file without exporting it. Never log the values. */

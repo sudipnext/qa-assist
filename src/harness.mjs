@@ -5,17 +5,20 @@
 //
 // Env in (set by the runner): QA_RUN_DIR, QA_FLOW_ID, QA_BASE_URL, QA_HEADED, QA_BROWSER_PATH,
 // QA_VIEWPORT_WIDTH / QA_VIEWPORT_HEIGHT, QA_FAIL_FAST, QA_MASK_SELECTORS, QA_EXPECT_TIMEOUT,
-// QA_FLOW_TIMEOUT, plus the .env.qa values.
+// QA_FLOW_TIMEOUT, QA_TRACE (on-failure | off), QA_A11Y (warn | fail | off), QA_A11Y_IMPACT, plus the
+// .env.qa values.
 //
 // Launches Chromium, puts { browser, expect, ... } on globalThis.__qaHost (the runtime, lib/qa.mjs,
 // imports nothing from Playwright: user repos have no node_modules), imports the script and runs
 // its default export. Events go to stdout as `QA_EVENT {json}` lines. Exit 0 whatever the flow did
 // (the runner judges from the events); non-zero only when the harness itself can't work.
 import path from "node:path";
+import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { chromium, expect } from "@playwright/test";
 import { parseDuration } from "./flows.mjs";
 
+const require_ = createRequire(import.meta.url);
 const HARNESS_GRACE_MS = 30_000; // after the flow timeout: flow() gets this long to write its own flow-end
 
 export function flowTimeoutMs(value) {
@@ -46,6 +49,8 @@ async function main(argv) {
     flowTimeoutMs: timeoutMs,
     browser: null,
     expect,
+    // axe-core's browser bundle: the runtime injects it into the page after each step (none when off).
+    axeSource: E.QA_A11Y === "off" ? null : axeSource(),
     flowEnded: false,
     emit(type, data = {}) {
       if (type === "flow-end") host.flowEnded = true;
@@ -91,6 +96,15 @@ async function main(argv) {
     await Promise.race([host.browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
   }
   return 0;
+}
+
+function axeSource() {
+  try {
+    return require_("axe-core").source;
+  } catch (e) {
+    console.error(`qa-assist harness: axe-core not available, no accessibility checks: ${String(e?.message ?? e).split("\n")[0]}`);
+    return null;
+  }
 }
 
 function errText(e) {

@@ -12,7 +12,9 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
   // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
   const unbuilt = (run.notBuilt ?? []).length;
-  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0);
+  const checks = gateChecks(run, outFlows);
+  const checksFailed = Object.values(checks).some((x) => x.failed);
+  const failed = appFailed || outFlows.some((f) => f.status === "failed" || f.status === "error") || (strict && unbuilt > 0) || checksFailed;
   const stopped = outFlows.filter((f) => f.status === "stopped").length;
   const gate = {
     // stopped: no check failed, but a flow was cut short by `qa-assist stop`, so nothing is proven.
@@ -25,6 +27,9 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
     strict: !!strict,
     stopped,
     appFailed: !!appFailed,
+    // Automatic checks (qa.config.json `checks`): one counter each, plus { mode, count, failed } per check.
+    a11y: checks.a11y.count,
+    checks,
   };
   const prev = run.previousRun ? readJson(path.join(runDir, "..", run.previousRun, "results.json")) : null;
   const results = {
@@ -35,6 +40,7 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
     notRun,
     network: aggregateNetwork(outFlows),
     console: aggregateConsole(outFlows),
+    a11y: aggregateA11y(outFlows),
     diff: prev ? diffRuns(prev, outFlows) : null,
   };
   writeFileSync(path.join(runDir, "results.json"), JSON.stringify(results, null, 2));
@@ -43,6 +49,65 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
   buildReport(runDir, { quiet: true });
   return results;
 }
+
+/**
+ * The automatic checks the gate counts. Each has a mode from qa.config.json `checks` ("warn": counted
+ * and listed; "fail": a count above 0 fails the gate; "off": not run) and counts what it found.
+ * New checks (e.g. budgets) add an entry here.
+ */
+export const GATE_CHECKS = [
+  { key: "a11y", label: "a11y violation", mode: (run) => run.checks?.a11y ?? "off", count: (flows) => flows.reduce((n, f) => n + (f.a11y?.length ?? 0), 0) },
+];
+
+/** { a11y: { mode, count, failed } } for a run's flows. */
+export function gateChecks(run, flows) {
+  return Object.fromEntries(
+    GATE_CHECKS.map((ch) => {
+      const mode = ch.mode(run);
+      const count = mode === "off" ? 0 : ch.count(flows);
+      return [ch.key, { mode, count, failed: mode === "fail" && count > 0 }];
+    }),
+  );
+}
+
+/**
+ * A flow's accessibility violations, each rule once with the first step it appeared in (the runtime
+ * already left out a rule + element an earlier step reported): { id, impact, help, helpUrl, step,
+ * steps, nodes, targets }.
+ */
+export function flowA11y(steps) {
+  const map = new Map();
+  for (const s of steps)
+    for (const v of s.a11y ?? []) {
+      const e = map.get(v.id);
+      if (!e) {
+        map.set(v.id, { id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, step: s.index, steps: [s.index], nodes: v.nodes ?? v.targets.length, targets: [...v.targets] });
+        continue;
+      }
+      if (IMPACT_ORDER.indexOf(v.impact) > IMPACT_ORDER.indexOf(e.impact)) e.impact = v.impact;
+      if (!e.steps.includes(s.index)) e.steps.push(s.index);
+      e.nodes += v.nodes ?? v.targets.length;
+      for (const t of v.targets) if (e.targets.length < 5 && !e.targets.includes(t)) e.targets.push(t);
+    }
+  return [...map.values()].sort((a, b) => IMPACT_ORDER.indexOf(b.impact) - IMPACT_ORDER.indexOf(a.impact) || a.step - b.step);
+}
+const IMPACT_ORDER = ["minor", "moderate", "serious", "critical"];
+
+/** Accessibility rules broken across the run: { id, impact, help, helpUrl, count, where: ["flow#step"] }. */
+function aggregateA11y(flows) {
+  const map = new Map();
+  for (const f of flows)
+    for (const v of f.a11y ?? []) {
+      const e = map.get(v.id) ?? { id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, count: 0, where: [] };
+      if (IMPACT_ORDER.indexOf(v.impact) > IMPACT_ORDER.indexOf(e.impact)) e.impact = v.impact;
+      e.count += v.nodes;
+      if (e.where.length < 10) e.where.push(`${f.id}#${v.step}`);
+      map.set(v.id, e);
+    }
+  return [...map.values()].sort((a, b) => IMPACT_ORDER.indexOf(b.impact) - IMPACT_ORDER.indexOf(a.impact) || b.count - a.count);
+}
+
+const a11yLine = (v) => `${v.id} (${v.impact}, ${v.nodes} element${v.nodes === 1 ? "" : "s"}): ${v.help}`;
 
 function shapeFlow(r, runDir, ignoreRequests) {
   const keep = (q) => !ignoreRequests.some((p) => String(q.url).includes(p));
@@ -64,6 +129,9 @@ function shapeFlow(r, runDir, ignoreRequests) {
         text: e.text,
         console: e.console ?? [],
         failedRequests: (e.failedRequests ?? []).filter(keep),
+        // axe-core violations new in this step (absent when the check didn't run for it).
+        ...(e.a11y ? { a11y: e.a11y } : {}),
+        ...(e.a11yError ? { a11yError: e.a11yError } : {}),
         snaps: [],
         notes: [],
       });
@@ -90,6 +158,7 @@ function shapeFlow(r, runDir, ignoreRequests) {
     error: r.error,
     ms: r.ms,
     steps,
+    a11y: flowA11y(steps),
     trace: traceRows(r.specSteps ?? [], steps, r.status),
     errorScreenshot: flowErrorShot,
     artifacts: r.artifacts,
@@ -203,6 +272,11 @@ function summaryMd(r) {
   L.push("|---|---|---|---|---|");
   for (const f of r.flows)
     L.push(`| ${f.id} | ${f.status} | ${f.steps.filter((s) => s.status === "passed").length}/${f.steps.length} | ${sec(f.ms)} | ${cell(f.error?.split("\n")[0]?.slice(0, 160))} |`);
+  const a11yMode = gate.checks?.a11y?.mode ?? "off";
+  if (a11yMode !== "off") {
+    L.push("", `## Accessibility (${a11yMode}${a11yMode === "fail" ? ": violations fail the gate" : ": listed, the gate ignores them"}; impact ${run.checks?.a11yImpact ?? "serious"} and up)`, "");
+    for (const f of r.flows.filter((f) => f.steps.length)) L.push(`- ${f.id}: ${f.a11y.length ? `${f.a11y.length} violation${f.a11y.length === 1 ? "" : "s"}: ${f.a11y.map((v) => `${v.id} (${v.impact}, step ${v.step})`).join(", ")}` : "none"}`);
+  }
   const traced = r.flows.filter((f) => f.trace?.length && f.status !== "skipped");
   if (traced.length) {
     L.push("", "## Spec steps", "", "Each numbered step of the flow spec beside the script step that did it.");
@@ -254,6 +328,12 @@ function reviewMd(r) {
   L.push("followed by a new run.");
   L.push("");
   L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
+  const am = r.gate.checks?.a11y;
+  if (am && am.mode !== "off")
+    L.push(
+      "",
+      `Accessibility (axe-core, \`checks.a11y: ${am.mode}\`): ${am.count} violation${am.count === 1 ? "" : "s"} at impact ${r.run.checks?.a11yImpact ?? "serious"} and up, listed under the step that first showed them. ${am.mode === "fail" ? "They fail the gate." : "They don't fail the gate."} Judge each: a real barrier is a finding (category \`accessibility\`).`,
+    );
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
     if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
@@ -275,6 +355,11 @@ function reviewMd(r) {
       if (errs.length) L.push(`- console errors (${errs.length}): ${errs.slice(0, 5).map((m) => `\`${m.text.slice(0, 160).replace(/`/g, "'")}\``).join("; ")}`);
       if (s.failedRequests.length) L.push(`- failed requests (${s.failedRequests.length}): ${s.failedRequests.slice(0, 5).map((q) => `${q.method} ${q.url.replace(/\?.*$/, "")} → ${q.status || q.error}`).join("; ")}`);
       for (const n of s.notes) L.push(`- note: ${n}`);
+      if (s.a11y?.length) {
+        L.push(`- accessibility (${s.a11y.length}, new in this step; judge them, category \`accessibility\`):`);
+        for (const v of s.a11y) L.push(`  - ${a11yLine(v)} · ${v.targets.map((t) => `\`${t.replace(/`/g, "'")}\``).join(", ")} · ${v.helpUrl}`);
+      }
+      if (s.a11yError) L.push(`- ${s.a11yError}`);
     }
     for (const a of f.artifacts ?? []) L.push(`- artifact ${a.name}: ${a.path ? `\`${a.path}\` (${a.bytes} bytes${a.contentType ? `, ${a.contentType}` : ""})` : `failed: ${a.error}`}`);
   }

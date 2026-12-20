@@ -30,6 +30,15 @@ const SCRIPT_DIR = H.scriptPath ? path.dirname(H.scriptPath) : process.cwd();
 const FAIL_FAST = E.QA_FAIL_FAST === "1"; // run --fail-fast: a failed soft step ends the flow too
 const TEXT_LIMIT = Number(E.QA_TEXT_LIMIT || 2000);
 const EXPECT_TIMEOUT = Number(E.QA_EXPECT_TIMEOUT || 10000);
+// Tracing: "on-failure" (default) keeps traces/<flow>.zip for a failed flow; "off" never starts it.
+const TRACE = E.QA_TRACE === "off" ? "off" : "on-failure";
+// Accessibility: axe-core (source handed over by the harness) runs after each step's screenshot.
+// QA_A11Y "off" skips it; the warn/fail decision is the runner's (the gate), not this file's.
+const IMPACTS = ["minor", "moderate", "serious", "critical"];
+const A11Y_ON = E.QA_A11Y !== "off" && typeof H.axeSource === "string" && H.axeSource.length > 0;
+const A11Y_MIN = Math.max(0, IMPACTS.indexOf(E.QA_A11Y_IMPACT || "serious"));
+const A11Y_TIMEOUT = Number(E.QA_A11Y_TIMEOUT || 15000);
+const A11Y_MAX_TARGETS = 5;
 const SECRET_WORDS = ["key", "token", "secret", "password", "passwd", "credential"];
 const SECRET_ATTRS = ["name", "id", "placeholder", "aria-label", "autocomplete"];
 const MASK_SELECTOR = [
@@ -111,9 +120,10 @@ export function flow(title, fn, { viewport, timeout } = {}) {
     const vp = viewport || { width: Number(E.QA_VIEWPORT_WIDTH || 1366), height: Number(E.QA_VIEWPORT_HEIGHT || 900) };
     const timeoutMs = toMs(timeout) ?? H.flowTimeoutMs ?? toMs(E.QA_FLOW_TIMEOUT) ?? 10 * 60_000;
     const context = await H.browser.newContext({ viewport: vp, ignoreHTTPSErrors: true, acceptDownloads: true, baseURL: env.baseUrl });
-    await context.tracing.start({ title, screenshots: true, snapshots: true }).catch(() => {});
+    if (TRACE !== "off") await context.tracing.start({ title, screenshots: true, snapshots: true }).catch(() => {});
     const page = await context.newPage();
-    const state = { page, context, stepIndex: 0, console: [], failed: [], soft: null, anyFailed: false, done: false };
+    // a11ySeen: rule id + target already reported in this flow, so a later step doesn't repeat it.
+    const state = { page, context, stepIndex: 0, console: [], failed: [], soft: null, anyFailed: false, done: false, a11ySeen: new Set() };
     current = state;
     page.on("console", (m) => {
       const type = m.type();
@@ -153,7 +163,9 @@ export function flow(title, fn, { viewport, timeout } = {}) {
       state.done = true; // a step still running after a timeout must not emit after flow-end
       current = null;
       let trace;
-      if (status === "failed" || state.anyFailed) {
+      if (TRACE === "off") {
+        // never started: nothing to stop or keep
+      } else if (status === "failed" || state.anyFailed) {
         trace = `traces/${FLOW_ID}.zip`;
         await context.tracing.stop({ path: path.join(RUN_DIR, trace) }).catch(() => (trace = undefined));
       } else {
@@ -177,6 +189,10 @@ export function flow(title, fn, { viewport, timeout } = {}) {
  *               --env QA_REUSE_DECK=<id>`) skips the steps that create the costly item, e.g.
  *               `{ skip: REUSE && "reusing deck " + REUSE }`, and a `setup:` step opens it instead.
  *               (`skip()` inside a step skips the whole flow: that's for a missing key or feature.)
+ *   a11y        false: no accessibility check after this step (qa.config.json checks.a11y turns it
+ *               off for every step). Otherwise axe-core runs on the page once the screenshot is taken
+ *               and the step records the violations at or above checks.a11yImpact that no earlier
+ *               step of this flow reported (same rule on the same element).
  * A failed `expect.soft(...)` inside `fn` fails the step but lets the flow continue, like `soft`.
  */
 export async function step(name, fn, opts = {}) {
@@ -190,7 +206,7 @@ export async function step(name, fn, opts = {}) {
     emit("step", { index, name, status: "skipped", error: String(opts.skip), ms: 0, expect: opts.expect });
     return;
   }
-  await safeAsync(() => s.context.tracing.group(`${index}. ${name}`));
+  if (TRACE !== "off") await safeAsync(() => s.context.tracing.group(`${index}. ${name}`));
   const started = Date.now();
   let status = "passed";
   let error;
@@ -200,7 +216,7 @@ export async function step(name, fn, opts = {}) {
   } catch (e) {
     if (e instanceof QaSkip || e?.name === "QaSkip") {
       s.soft = null;
-      await safeAsync(() => s.context.tracing.groupEnd());
+      if (TRACE !== "off") await safeAsync(() => s.context.tracing.groupEnd());
       if (!s.done) emit("step", { index, name, status: "skipped", error: e.message, ms: Date.now() - started, expect: opts.expect });
       throw e;
     }
@@ -215,7 +231,7 @@ export async function step(name, fn, opts = {}) {
     error = [error, ...softErrors].filter(Boolean).join("\n");
   }
   const ms = Date.now() - started;
-  await safeAsync(() => s.context.tracing.groupEnd());
+  if (TRACE !== "off") await safeAsync(() => s.context.tracing.groupEnd());
   if (s.done) throw new QaTimeout("flow already ended");
   // Let late console errors / responses arrive before collecting.
   await sleepMs(150);
@@ -226,6 +242,9 @@ export async function step(name, fn, opts = {}) {
     );
   }
   const info = await pageInfo(s.page);
+  if (s.done) throw new QaTimeout("flow already ended");
+  // After the screenshot, so axe's work never shows in it. Absent when off or opted out.
+  const a11y = A11Y_ON && opts.a11y !== false ? await a11yCheck(s) : undefined;
   if (s.done) throw new QaTimeout("flow already ended");
   if (status === "failed") s.anyFailed = true;
   emit("step", {
@@ -239,6 +258,7 @@ export async function step(name, fn, opts = {}) {
     ...info,
     console: s.console.slice(0, 30),
     failedRequests: s.failed.slice(0, 30),
+    ...(a11y ? (a11y.error ? { a11y: [], a11yError: a11y.error } : { a11y: a11y.violations }) : {}),
   });
   if (status === "failed" && (FAIL_FAST || !(opts.soft || softOnly))) throw new QaStepFailed(`step ${index} "${name}": ${error}`);
 }
@@ -437,6 +457,45 @@ async function shot(state, name, { full = false, png = false } = {}) {
     ...(png ? { type: "png" } : { type: "jpeg", quality: 80 }),
   });
   return rel;
+}
+
+// Playwright's own screenshot-mask overlays (gone after the capture, excluded in case one lingers).
+const A11Y_EXCLUDE = ["x-pw-glass", "x-pw-highlight", "x-pw-tooltip"];
+
+/**
+ * Run axe-core on the step's page: { violations } (new ones at or above the impact level, at most
+ * A11Y_MAX_TARGETS targets each) or { error } when axe couldn't run (a closed page, a timeout).
+ */
+async function a11yCheck(state) {
+  const run = async () => {
+    const page = state.page;
+    // Once per document (a navigation drops it); the marker keeps an app's own copy of axe from being used.
+    if (!(await page.evaluate(() => window.__qaAxe === true).catch(() => false))) await page.evaluate(`${H.axeSource};window.__qaAxe=true;`);
+    return page.evaluate(
+      ([exclude]) =>
+        window.axe
+          .run({ exclude: exclude.map((x) => [x]) }, { resultTypes: ["violations"] })
+          .then((r) => r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, targets: v.nodes.map((n) => n.target.flat().join(" >>> ")) }))),
+      [A11Y_EXCLUDE],
+    );
+  };
+  let timer;
+  try {
+    const found = await Promise.race([run(), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`axe took over ${fmtMs(A11Y_TIMEOUT)}`)), A11Y_TIMEOUT)))]);
+    const violations = [];
+    for (const v of found) {
+      if (IMPACTS.indexOf(v.impact) < A11Y_MIN) continue;
+      const fresh = v.targets.filter((t) => !state.a11ySeen.has(`${v.id}|${t}`));
+      if (!fresh.length) continue;
+      for (const t of fresh) state.a11ySeen.add(`${v.id}|${t}`);
+      violations.push({ id: v.id, impact: v.impact, help: v.help, helpUrl: v.helpUrl, nodes: fresh.length, targets: fresh.slice(0, A11Y_MAX_TARGETS) });
+    }
+    return { violations };
+  } catch (e) {
+    return { error: `accessibility check failed: ${errText(e)}` };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function pageInfo(page) {

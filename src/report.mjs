@@ -158,7 +158,16 @@ export function notBuiltLine(run) {
 
 /** "3 passed, 1 failed, 2 skipped (2 not built), 1 stopped" */
 export function gateCounts(g) {
-  return `${g.passed} passed, ${g.failed} failed, ${g.skipped} skipped${g.unbuilt ? ` (${g.unbuilt} not built${g.strict ? ", --strict: fails the gate" : ""})` : ""}${g.stopped ? `, ${g.stopped} stopped` : ""}`;
+  return `${g.passed} passed, ${g.failed} failed, ${g.skipped} skipped${g.unbuilt ? ` (${g.unbuilt} not built${g.strict ? ", --strict: fails the gate" : ""})` : ""}${g.stopped ? `, ${g.stopped} stopped` : ""}${checkCounts(g)}`;
+}
+
+const CHECK_LABEL = { a11y: "a11y violation" };
+/** " · 2 a11y violations (warn)" for each automatic check that ran; "" for old results. */
+export function checkCounts(g) {
+  return Object.entries(g.checks ?? {})
+    .filter(([, x]) => x.mode !== "off")
+    .map(([k, x]) => ` · ${x.count} ${CHECK_LABEL[k] ?? k}${x.count === 1 ? "" : "s"} (${x.failed ? "fail: fails the gate" : x.mode})`)
+    .join("");
 }
 
 const findingKey = (f) => `${f.flow ?? ""}|${String(f.title ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`;
@@ -192,7 +201,7 @@ function html(r, j, { prevKeys, hasPrev, errors }) {
 
   const card = (label, value, sub = "") => `<div class="metric"><div class="lbl">${label}</div><div class="val">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const metrics = [
-    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}</span>`),
+    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}${Object.entries(r.gate.checks ?? {}).filter(([, x]) => x.failed).map(([k]) => ` · ${k}`).join("")}</span>`),
     j ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, "blocker · major · minor") : card("Findings", "–", "waiting for the agent"),
     r.diff
       ? card("Vs last run", `+${r.diff.newFailures.length}`, `new failures · <span class="t-ok">${r.diff.fixed.length} fixed</span>`)
@@ -246,9 +255,10 @@ ${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thu
         .join("\n\n");
       const flowErr = !failedAt && f.error ? esc(`error: ${f.error}`) : "";
       const arts = (f.artifacts ?? []).map((a) => (a.path ? `<a href="${esc(a.path)}">${esc(a.name)}</a>` : `<span class="t-bad">${esc(a.name)}: ${esc(a.error)}</span>`)).join(" · ");
+      const a11y = a11yTable(f, r);
       const trace = f.traceZip ? `<div class="lbl small">Playwright trace: <a href="${esc(f.traceZip)}">${esc(f.traceZip)}</a> <span class="mono">npx playwright show-trace ${esc(f.traceZip)}</span></div>` : "";
       return `<div class="card" id="flow-${esc(f.id)}"><div class="head"><div><b>${esc(f.id)}</b> <span class="lbl">· ${esc(f.title)} · ${f.steps.length} steps · ${sec(f.ms)}${f.scriptState && f.scriptState !== "ok" ? ` · script ${esc(f.scriptState)}` : ""}</span></div>${status}</div>
-${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr ? `<pre class="mono">${[detail, flowErr].filter(Boolean).join("\n\n")}</pre>` : ""}${f.errorScreenshot ? `<img class="thumb" src="${esc(f.errorScreenshot)}" alt="flow error">` : ""}${arts ? `<div class="lbl small">Artifacts: ${arts}</div>` : ""}${trace}</div>`;
+${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr ? `<pre class="mono">${[detail, flowErr].filter(Boolean).join("\n\n")}</pre>` : ""}${f.errorScreenshot ? `<img class="thumb" src="${esc(f.errorScreenshot)}" alt="flow error">` : ""}${arts ? `<div class="lbl small">Artifacts: ${arts}</div>` : ""}${a11y}${trace}</div>`;
     })
     .join("");
 
@@ -282,6 +292,22 @@ document.querySelectorAll(".more").forEach(el=>el.addEventListener("click",()=>{
 d.addEventListener("click",()=>d.close());</script></body></html>`;
 }
 
+const IMPACT_TONE = { critical: "bad", serious: "bad", moderate: "warn", minor: "neutral" };
+/** A flow's accessibility violations as a table (each rule once, with the step it first showed in). */
+function a11yTable(f, r) {
+  const ch = r.gate.checks?.a11y;
+  if (!ch || ch.mode === "off" || !f.steps.length) return "";
+  if (!f.a11y?.length) return `<div class="lbl small">Accessibility: no violations at impact ${esc(r.run.checks?.a11yImpact ?? "serious")} and up</div>`;
+  const rows = f.a11y
+    .map(
+      (v) =>
+        `<tr><td><span class="pill ${IMPACT_TONE[v.impact] ?? "neutral"}">${esc(v.impact)}</span></td><td><a href="${esc(v.helpUrl)}">${esc(v.id)}</a></td><td>${esc(v.help)}</td><td>#${v.step}${v.steps.length > 1 ? ` (+${v.steps.length - 1})` : ""}</td><td class="mono">${v.targets.map(esc).join("<br>")}${v.nodes > v.targets.length ? `<br>+${v.nodes - v.targets.length} more` : ""}</td></tr>`,
+    )
+    .join("");
+  return `<div class="a11y"><div class="lbl small">Accessibility (${esc(ch.mode)}${ch.mode === "fail" ? ": fails the gate" : ""}): ${f.a11y.length} violation${f.a11y.length === 1 ? "" : "s"}</div>
+<table class="small"><tr><th>Impact</th><th>Rule</th><th>What's wrong</th><th>Step</th><th>Elements</th></tr>${rows}</table></div>`;
+}
+
 const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
 
 const CSS = `
@@ -308,6 +334,7 @@ pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px
 .more{position:absolute;right:6px;bottom:6px;background:var(--card);border-radius:6px;font-size:11px;padding:1px 6px;cursor:pointer}.hidden-shot{display:none}
 .step .small{margin-top:4px}details summary{cursor:pointer}.warnbox{border-color:var(--warn)}
 .foot{padding:4px}a{color:var(--acc)}
+.a11y{margin-top:12px}.a11y table{border-collapse:collapse;width:100%;margin-top:4px}.a11y th,.a11y td{text-align:left;vertical-align:top;padding:4px 8px;border-top:1px solid var(--border)}.a11y td.mono{word-break:break-all}
 dialog{border:none;border-radius:12px;padding:8px;max-width:95vw;max-height:95vh;background:var(--card)}dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog img{max-width:92vw;max-height:85vh;display:block}
 @media (max-width:700px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}`;

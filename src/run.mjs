@@ -112,6 +112,9 @@ export async function cmdRun(argv) {
     previousRun,
     restarts: [],
     flags: { only: args.only ?? null, tag: args.tag ?? null, headed, failFast: !!args["fail-fast"], strict: !!args.strict },
+    // Automatic checks after every step (qa.config.json `checks`) and how they count toward the gate.
+    checks: config.checks,
+    trace: config.browser.trace === "off" ? "off" : "on-failure",
     // The scripts and flow specs this run used (sha256, 12 hex), checked again when it ends.
     scripts: hashFlows(wanted, qaDir),
     // Selected flows that weren't built; `skipped: false` only for a single `--only` flow run while building.
@@ -201,6 +204,15 @@ export async function cmdRun(argv) {
   return out.gate.status === "passed" ? 0 : 1;
 }
 
+/** The harness env for qa.config.json `checks` and `browser.trace` (QA_A11Y, QA_A11Y_IMPACT, QA_TRACE). */
+export function checksEnv(config) {
+  return {
+    QA_A11Y: config.checks.a11y,
+    QA_A11Y_IMPACT: config.checks.a11yImpact,
+    QA_TRACE: config.browser.trace === "off" ? "off" : "on-failure",
+  };
+}
+
 let currentFlow = null; // pid of the harness running now, for the signal handler
 
 const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD/i;
@@ -246,6 +258,7 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, se
   else delete env.QA_FAIL_FAST;
   if (headed && display) Object.assign(env, display.env); // e.g. an auto-detected Xwayland XAUTHORITY
   if (config.maskSelectors.length) env.QA_MASK_SELECTORS = config.maskSelectors.join("||");
+  Object.assign(env, checksEnv(config));
 
   const timeoutMs = durationMs(flow.timeout ?? config.flowTimeout) + 120_000;
   const started = Date.now();
