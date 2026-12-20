@@ -43,7 +43,7 @@ if has_browser; then
   echo "browser: found"
 elif command -v npx >/dev/null 2>&1; then
   echo "installing Playwright's Chromium"
-  npx -y "playwright@${PW_VERSION:-latest}" install chromium ||
+  (cd "$DIR" && npx -y "playwright@${PW_VERSION:-latest}" install chromium) ||
     echo "Chromium install failed; run: npx playwright install chromium" >&2
 else
   echo "no browser found: after installing Node.js, run: npx playwright install chromium" >&2
