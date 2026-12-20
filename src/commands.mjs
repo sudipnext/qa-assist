@@ -143,7 +143,7 @@ function moveLegacyFolder(root) {
   if (git(["ls-files", "--", OLD_QA_DIR_NAME], root)) {
     try {
       execFileSync("git", ["mv", OLD_QA_DIR_NAME, QA_DIR_NAME], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
-      how = "git mv, staged: commit it";
+      how = "git mv: commit the move";
     } catch (e) {
       console.log(c.yellow(`  ! git mv failed (${String(e.stderr ?? e.message).trim().split("\n")[0]}); renaming instead`));
     }

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseBug } from "../src/knowledge.mjs";
+import { FAVICON, MARK_SVG, TAGLINE } from "../src/brand.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qagaze.mjs");
@@ -91,6 +92,11 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
   assert.equal(settings.meta.fixedIn, null);
   assert.match(settings.body, new RegExp(`reports/runs/${path.basename(run1)}/screens/x/2.jpg`));
   assert.match(r.html, /pill accent"[^>]*>New</);
+  // QAGaze branding: title, the mark (inline and as the favicon), the tagline in the footer.
+  assert.match(r.html, /<title>QAGaze report: /);
+  assert.ok(r.html.includes(`<span class="mark">${MARK_SVG}</span>QAGaze report: `), "mark next to the title");
+  assert.ok(r.html.includes(`<link rel="icon" type="image/svg+xml" href="${FAVICON}">`), "favicon");
+  assert.ok(r.html.includes(TAGLINE), "tagline");
 
   // The agent writes the repro and root cause in the body.
   const settingsFile = path.join(bugsDir, `${settings.meta.id}.md`);
@@ -117,7 +123,8 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
 
   // Run 3: the avatar bug is gone and login passed → fixed; settings was skipped → stays open.
   const run3 = makeRun(qaDir, 3, { flows: { login: "passed", settings: "skipped", smoke: "passed" }, findings: [] });
-  writeFileSync(path.join(run3, "report.md"), "# QA: demo: Pass\n\nAll good.\n\nFull report: x/report.html\n");
+  // A report.md from before the rename: its `qa-assist:ledger` block is found and replaced, not duplicated.
+  writeFileSync(path.join(run3, "report.md"), "# QA: demo: Pass\n\nAll good.\n\n<!-- qa-assist:ledger (old) -->\n**Bug ledger:** stale\n<!-- /qa-assist:ledger -->\n\nFull report: x/report.html\n");
   r = report(run3);
   assert.deepEqual(r.ledger.counts, { new: 0, recurring: 0, regressed: 0, fixed: 1 });
   b = bugs();
@@ -129,6 +136,7 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
   assert.match(md, /<!-- qagaze:ledger[\s\S]*\*\*Fixed since last run:\*\*\n- Avatar is broken on \/profile\?id=42 \(login\)[\s\S]*<!-- \/qagaze:ledger -->\n\nFull report:/);
   r = report(run3); // idempotent: one block, still fixed
   assert.equal(readFileSync(path.join(run3, "report.md"), "utf8").match(/<!-- qagaze:ledger/g).length, 1);
+  assert.doesNotMatch(readFileSync(path.join(run3, "report.md"), "utf8"), /qa-assist:ledger|stale/, "the old block is replaced");
   assert.equal(bugs()["Avatar is broken on /profile?id=42"].meta.status, "fixed");
 
   // Run 4: it comes back → regressed.
