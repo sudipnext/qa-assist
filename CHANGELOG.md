@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+**Playwright engine.** Flow scripts run on Playwright instead of k6 browser. k6 browser's page API
+was close to Playwright's but not the same: no `setInputFiles`, no download events, no trace viewer,
+its own polling `expect`, and a separate k6 binary to install. Now the page, the locators and `expect`
+are Playwright's own, so what an agent knows about Playwright applies as is, and qa-assist needs only
+Node and a Chromium.
+
+- Scripts are `scripts/<id>.flow.mjs` and import `../lib/qa.mjs` (runtime 1.0.0). The flow's time limit
+  goes in `flow(title, fn, { timeout })`; `flowOptions` and `export const options` are gone.
+- `qa-assist run` runs each flow under the qa-assist harness (`src/harness.mjs`) in its own Chromium
+  and browser context. Each flow's own output goes to `logs/<flow>.log` in the run dir.
+- Runtime: Playwright's `expect` (web-first assertions, plain-value matchers, `expect.soft`,
+  `expect.poll`; default timeout 10 s). `upload()` uses `setInputFiles`. New `download(name, action)`
+  saves a real browser download into `artifacts/<flow>/`. `artifact()` and `api.*` use the browser
+  context's `request`, sharing its cookies.
+- A flow that failed keeps its Playwright trace in `traces/<flow>.zip` (`npx playwright show-trace`).
+- Browser: `browser.executablePath`, else Playwright's Chromium, else a system Chrome/Chromium.
+  `doctor` checks Node, Playwright and the browser instead of k6. `install.sh` installs Playwright
+  (pinned) and its Chromium; `qa-assist upgrade` runs `npm install` after `git pull`.
+- Load mode is removed: no `run --load`, `--vus`, `--duration` or `load` config block.
+- Playbook, skill, guide, README and the flow template describe the Playwright scripts, the runtime
+  API, and using the trace to diagnose a failure.
+
+**Migrating from 0.5**
+- Run `qa-assist update` in each repo: it installs `lib/qa.mjs` and removes the k6 runtime `lib/qa.js`
+  (`doctor` warns while it's still there).
+- Old k6 scripts (`scripts/<id>.k6.js`) show as `legacy-k6` in `qa-assist flows`. A QA run skips them
+  as `k6 script, rebuild for Playwright` (listed under Not built; `--strict` fails them), `--only` on one
+  refuses (exit 2), and `stamp` refuses with how to rewrite it. Say "build scripts" and the agent
+  rewrites them as `.flow.mjs`: mostly mechanical, the same steps and locators. When both files exist,
+  the `.flow.mjs` is used and the `.k6.js` is ignored (`flows` and `doctor` say so).
+- A `load` block in `qa.config.json` is ignored now; delete it if you like. k6 itself is no longer needed.
+
 ## 0.5.0
 
 Building the scripts and running QA are two separate phases, started by two user commands. **"build
