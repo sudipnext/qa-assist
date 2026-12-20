@@ -165,7 +165,7 @@ test("step({ skip }) skips one step; env.require() of a missing key skips the fl
   assert.equal(s[1].screenshot, undefined);
   const done = end(events);
   assert.equal(done.status, "skipped");
-  assert.equal(done.error, "QA_TEST_MISSING_KEY is not set in qa-assist/.env.qa");
+  assert.equal(done.error, "QA_TEST_MISSING_KEY is not set in qagaze/.env.qa");
   assert.equal(done.trace, undefined);
 });
 

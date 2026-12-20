@@ -1,20 +1,21 @@
-// Flow specs (qa-assist/flows/*.md, written by people) and the Playwright flow scripts generated
-// from them (qa-assist/scripts/<id>.flow.mjs, written by the agent). A script's first line records the hash of
+// Flow specs (qagaze/flows/*.md, written by people) and the Playwright flow scripts generated
+// from them (qagaze/scripts/<id>.flow.mjs, written by the agent). A script's first line records the hash of
 // the spec it was written from, so edits to the spec mark the script stale.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { sha12, UsageError } from "./util.mjs";
 import { parseFlowBudgets } from "./budgets.mjs";
 
-/** Flow scripts are qa-assist/scripts/<id>.flow.mjs. */
+/** Flow scripts are qagaze/scripts/<id>.flow.mjs. */
 export const SCRIPT_EXT = ".flow.mjs";
-/** Scripts from qa-assist < 0.6 (k6 browser). Listed as `legacy-k6`, never run. */
+/** Scripts from QAGaze < 0.6 (k6 browser). Listed as `legacy-k6`, never run. */
 export const K6_EXT = ".k6.js";
 /** Why a QA run skips a legacy-k6 flow, and what `--only` / `stamp` say about one. */
 export const LEGACY_K6_REASON = "k6 script, rebuild for Playwright";
 export const legacyK6Hint = (id) =>
-  `scripts/${id}${K6_EXT} is a k6 script from qa-assist < 0.6; rewrite it as scripts/${id}${SCRIPT_EXT} with lib/qa.mjs (see qa-assist/AGENTS.md, "build scripts"), then \`qa-assist stamp ${id}\` and delete the .k6.js file`;
-const HEADER_RE = /^\/\/ qa-assist flow: (\S+) spec:([0-9a-f]{12}|none)\s*$/m;
+  `scripts/${id}${K6_EXT} is a k6 script from QAGaze < 0.6; rewrite it as scripts/${id}${SCRIPT_EXT} with lib/qa.mjs (see qagaze/AGENTS.md, "build scripts"), then \`qagaze stamp ${id}\` and delete the .k6.js file`;
+// Scripts stamped before 0.6 say `// qa-assist flow:` (QAGaze's old name); both are read, stamp writes `qagaze`.
+const HEADER_RE = /^\/\/ (?:qagaze|qa-assist) flow: (\S+) spec:([0-9a-f]{12}|none)\s*$/m;
 
 /**
  * Minimal front matter: `key: value` and `key: [a, b]` lines between --- fences. A key with no value
@@ -233,7 +234,7 @@ export function stampScript(flow) {
   if (!flow.script && flow.k6Script) throw new UsageError(`flow ${flow.id}: not stamped: ${legacyK6Hint(flow.id)}`);
   if (!flow.script) throw new UsageError(`flow ${flow.id} has no script (expected scripts/${flow.id}${SCRIPT_EXT})`);
   const text = readFileSync(flow.script, "utf8");
-  const header = `// qa-assist flow: ${flow.id} spec:${flow.specHash ?? "none"}`;
+  const header = `// qagaze flow: ${flow.id} spec:${flow.specHash ?? "none"}`;
   const next = HEADER_RE.test(text.split("\n", 3).join("\n"))
     ? text.replace(HEADER_RE, header)
     : `${header}\n${text}`;

@@ -1,9 +1,10 @@
 {
-  "name": "qa-assist",
+  "name": "qagaze",
   "version": "0.6.0",
-  "description": "Scripted browser QA with Playwright, judged by your coding agent (Claude Code, Codex, Hermes). You write what to test; the agent writes the flow scripts, runs them, reviews the screenshots and writes the report.",
+  "description": "QAGaze: AI-driven QA for web apps: Playwright flows, crawl, accessibility, budgets, and a bug ledger that remembers",
   "type": "module",
   "bin": {
+    "qagaze": "bin/qagaze.mjs",
     "qa-assist": "bin/qa-assist.mjs"
   },
   "files": [
@@ -35,11 +36,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sudipnext/qa-assist.git"
+    "url": "git+https://github.com/sudipnext/qagaze.git"
   },
-  "homepage": "https://github.com/sudipnext/qa-assist#readme",
+  "homepage": "https://github.com/sudipnext/qagaze#readme",
   "bugs": {
-    "url": "https://github.com/sudipnext/qa-assist/issues"
+    "url": "https://github.com/sudipnext/qagaze/issues"
   },
   "dependencies": {
     "@playwright/test": "1.66.1",

@@ -1,4 +1,4 @@
-// qa-assist flow: after-settings spec:none
+// qagaze flow: after-settings spec:none
 import { flow, step, expect, env } from "../lib/qa.mjs";
 export default flow("Continues from the settings flow", async ({ page }) => {
   await step("1. Open home", async () => {

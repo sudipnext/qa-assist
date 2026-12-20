@@ -1,4 +1,4 @@
-// Decisions: qa-assist decide / decisions, and how qa-assist report applies them (suppression, the gate,
+// Decisions: qagaze decide / decisions, and how qagaze report applies them (suppression, the gate,
 // expiry, the ledger). Hand-made run dirs (results.json + judgments.json): no k6, no browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +11,7 @@ import { checkDecision, matchDecision, ruleFindings, today } from "../src/decisi
 import { fingerprint, parseBug } from "../src/knowledge.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 const FUTURE = "2999-12-31";
 const PAST = "2001-01-01";
 
@@ -63,7 +63,7 @@ const cdn404 = { id: "F3", severity: "minor", category: "network", source: "netw
 const keyWarning = { id: "F4", severity: "minor", category: "console", source: "console", title: "Warning: each child in a list needs a key", flow: "login" };
 
 test("decisions: decide by run:finding and fingerprint, title/url rules, suppression, gate, expiry, ledger wontfix", () => {
-  const repo = mkdtempSync(path.join(os.tmpdir(), "qa-assist-decisions-"));
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-decisions-"));
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
   const ok = (...args) => {
     const r = qa(...args);
@@ -71,7 +71,7 @@ test("decisions: decide by run:finding and fingerprint, title/url rules, suppres
     return r.stdout;
   };
   ok("init", "--dir", repo);
-  const qaDir = path.join(repo, "qa-assist");
+  const qaDir = path.join(repo, "qagaze");
   const decDir = path.join(qaDir, "knowledge", "decisions");
   const bugsDir = path.join(qaDir, "knowledge", "bugs");
   assert.ok(existsSync(path.join(decDir, ".gitkeep")), "init creates knowledge/decisions/.gitkeep");
@@ -114,7 +114,7 @@ test("decisions: decide by run:finding and fingerprint, title/url rules, suppres
   assert.equal(qa("decide", "latest:F2", "--kind", "intended").status, 2, "--reason required");
   assert.equal(qa("decide", "--title", "(", "--kind", "intended", "--reason", "x").status, 2, "bad regex");
 
-  // qa-assist decisions: listed, the expired one flagged.
+  // qagaze decisions: listed, the expired one flagged.
   out = ok("decisions");
   assert.match(out, /settings-link {2}ignore {7}fingerprint /);
   assert.match(out, /title-matches-warning-each-child {2}accept-until .*title \/\^warning: each child\/.*EXPIRED 2001-01-01/);
@@ -144,10 +144,10 @@ test("decisions: decide by run:finding and fingerprint, title/url rules, suppres
   assert.match(html, /<div class="val">0 · 1 · 1<\/div>/, "the tally counts F1 (major) and F4 (minor) only");
   assert.match(html, /Decision \(not applied: a failed scripted check is never suppressed/);
   const md = readFileSync(path.join(run1.runDir, "report.md"), "utf8");
-  assert.match(md, /<!-- qa-assist:decisions[\s\S]*\*\*Accepted by decisions:\*\*\n- \[Minor\] Avatar is blurry[\s\S]*- \[Minor\] Avatar image request fails \(login\): accepted until 2999-12-31: CDN migration[\s\S]*\*\*Failed checks with a decision[\s\S]*Settings link missing[\s\S]*\*\*Decisions to review:\*\*\n- `[^`]+` \(accept-until\) expired 2001-01-01[\s\S]*<!-- \/qa-assist:decisions -->\n\nFull report:/);
-  assert.match(readFileSync(path.join(run1.runDir, "summary.md"), "utf8"), /<!-- qa-assist:decisions[\s\S]*2 findings accepted[\s\S]*Decisions to review/);
+  assert.match(md, /<!-- qagaze:decisions[\s\S]*\*\*Accepted by decisions:\*\*\n- \[Minor\] Avatar is blurry[\s\S]*- \[Minor\] Avatar image request fails \(login\): accepted until 2999-12-31: CDN migration[\s\S]*\*\*Failed checks with a decision[\s\S]*Settings link missing[\s\S]*\*\*Decisions to review:\*\*\n- `[^`]+` \(accept-until\) expired 2001-01-01[\s\S]*<!-- \/qagaze:decisions -->\n\nFull report:/);
+  assert.match(readFileSync(path.join(run1.runDir, "summary.md"), "utf8"), /<!-- qagaze:decisions[\s\S]*2 findings accepted[\s\S]*Decisions to review/);
   ok("report", run1.runDir);
-  assert.equal(readFileSync(path.join(run1.runDir, "report.md"), "utf8").match(/<!-- qa-assist:decisions/g).length, 1, "one block after re-reporting");
+  assert.equal(readFileSync(path.join(run1.runDir, "report.md"), "utf8").match(/<!-- qagaze:decisions/g).length, 1, "one block after re-reporting");
 
   // A decision never lets a failed gate pass: "pass" is refused even when every finding has a decision.
   writeJudgments(run1.runDir, { verdict: "pass-with-issues", findings: [settingsCheck, avatar, cdn404] });

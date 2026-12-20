@@ -1,21 +1,12 @@
 #!/bin/sh
-# qa-assist launcher (installed by install.sh). Runs the CLI with Node >= 20, falling back to the
-# newest nvm Node, then Bun, so it works even where node isn't on PATH.
+# qa-assist: the old name of qagaze, kept as an alias for 0.6 only. Existing ~/.local/bin/qa-assist links
+# (install.sh before 0.6) point here, so they keep working after `qa-assist upgrade`.
+echo "qa-assist is now qagaze; this alias goes away in 0.7" >&2
 self="$0"
 while [ -L "$self" ]; do
   link=$(readlink "$self")
   case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
 done
-cli="$(cd "$(dirname "$self")" && pwd)/qa-assist.mjs"
+# Keep recording `qa-assist` as the config's cli while that's the only command on PATH.
 export QA_ASSIST_CLI="${QA_ASSIST_CLI:-qa-assist}"
-
-node_ok() { [ -n "$1" ] && [ -x "$1" ] && [ "$("$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -ge 20 ]; }
-
-if node_ok "$(command -v node 2>/dev/null)"; then exec node "$cli" "$@"; fi
-for n in $(ls -d "${NVM_DIR:-$HOME/.nvm}"/versions/node/v*/bin/node 2>/dev/null | sort -V -r); do
-  if node_ok "$n"; then exec "$n" "$cli" "$@"; fi
-done
-if command -v bun >/dev/null 2>&1; then exec bun "$cli" "$@"; fi
-if [ -x "$HOME/.bun/bin/bun" ]; then exec "$HOME/.bun/bin/bun" "$cli" "$@"; fi
-echo "qa-assist needs Node.js >= 20 or Bun (https://nodejs.org, https://bun.sh)" >&2
-exit 127
+exec "$(cd "$(dirname "$self")" && pwd)/qagaze" "$@"

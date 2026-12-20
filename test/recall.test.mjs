@@ -1,4 +1,4 @@
-// qa-assist recall and knowledge --check: a fixture knowledge store, no k6, no browser.
+// qagaze recall and knowledge --check: a fixture knowledge store, no k6, no browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,11 +10,11 @@ import { fingerprint, formatBug, parseBug, updateLedger } from "../src/knowledge
 import { fileMatches, mentionedRoutes, referencedPaths, routeMatches } from "../src/recall.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 const FIXTURE = path.join(here, "fixtures", "repo");
 
 function setup() {
-  const repo = mkdtempSync(path.join(os.tmpdir(), "qa-assist-recall-"));
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-recall-"));
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } });
   const ok = (...args) => {
     const r = qa(...args);
@@ -22,7 +22,7 @@ function setup() {
     return r.stdout;
   };
   ok("init", "--dir", repo);
-  const qaDir = path.join(repo, "qa-assist");
+  const qaDir = path.join(repo, "qagaze");
   cpSync(path.join(FIXTURE, "flows"), path.join(qaDir, "flows"), { recursive: true });
   cpSync(path.join(FIXTURE, "scripts"), path.join(qaDir, "scripts"), { recursive: true });
   const write = (rel, text) => {
@@ -147,8 +147,8 @@ test("recall: the brief stays under knowledge.recallLines with a huge store", ()
   const count = (s) => s.replace(/\n$/, "").split("\n").length;
   let out = ok("recall", "settings");
   assert.ok(count(out) <= 150, `${count(out)} lines`);
-  assert.match(out, /- … \d+ more: `qa-assist bugs --status open,regressed`/);
-  assert.match(out, /… \d+ more lines: `qa-assist recall settings`/);
+  assert.match(out, /- … \d+ more: `qagaze bugs --status open,regressed`/);
+  assert.match(out, /… \d+ more lines: `qagaze recall settings`/);
   assert.match(out, /first \d+ of 500 lines/);
   out = ok("recall", ...flows);
   assert.ok(count(out) <= 150, `${count(out)} lines`);

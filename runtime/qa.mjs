@@ -1,5 +1,5 @@
-// qa-assist Playwright runtime. Copied into <repo>/qa-assist/lib/qa.mjs by `qa-assist init`; refresh
-// with `qa-assist update`. Runs under the qa-assist harness (src/harness.mjs), which launches
+// qagaze Playwright runtime. Copied into <repo>/qagaze/lib/qa.mjs by `qagaze init`; refresh
+// with `qagaze update`. Runs under the qagaze harness (src/harness.mjs), which launches
 // Chromium and hands this file { browser, expect } on globalThis.__qaHost. It imports nothing from
 // Playwright on purpose: the repo it lives in has no node_modules.
 //
@@ -12,7 +12,7 @@
 // Each step: runs, then takes a masked screenshot (viewport JPEG, written at once as
 // screens/<flow>/NN-<step>.jpg or NN-<step>-FAILED.jpg) and records URL, title, visible text,
 // console errors, failed requests, web vitals (LCP, CLS) and timing. Everything is printed as `QA_EVENT {json}` lines on
-// stdout (step-start when a step begins, step when it ends), which the qa-assist runner shows live
+// stdout (step-start when a step begins, step when it ends), which the qagaze runner shows live
 // and turns into results.json. The runner, not this file, decides pass/fail.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -21,7 +21,7 @@ export const VERSION = "1.0.0";
 
 const H = globalThis.__qaHost;
 if (!H || !H.browser || !H.expect) {
-  throw new Error("qa.mjs runs under the qa-assist harness: use `qa-assist run`, not `node <script>`");
+  throw new Error("qa.mjs runs under the QAGaze harness: use `qagaze run`, not `node <script>`");
 }
 const E = H.env ?? process.env;
 const RUN_DIR = H.runDir ?? E.QA_RUN_DIR ?? ".";
@@ -51,7 +51,7 @@ const MASK_SELECTOR = [
 
 // ---------------------------------------------------------------- env
 
-/** Environment helpers. Values come from qa-assist/.env.qa (loaded by the runner) and the shell. */
+/** Environment helpers. Values come from qagaze/.env.qa (loaded by the runner) and the shell. */
 export const env = {
   baseUrl: (E.QA_BASE_URL || "http://localhost:3000").replace(/\/$/, ""),
   /** Absolute URL for a path on the app under test. */
@@ -65,7 +65,7 @@ export const env = {
   /** Value of an env var; skips the flow when missing. */
   require(name) {
     const v = E[name];
-    if (v === undefined || v === "") throw new QaSkip(`${name} is not set in qa-assist/.env.qa`);
+    if (v === undefined || v === "") throw new QaSkip(`${name} is not set in qagaze/.env.qa`);
     return v;
   },
   has(...names) {
@@ -187,7 +187,7 @@ export function flow(title, fn, { viewport, timeout } = {}) {
  *   screenshot  true (default: the viewport) | false | "full" (the whole page)
  *   soft        true: a failure is recorded but the flow continues (not with run --fail-fast)
  *   skip        a reason: the step is recorded as skipped and `fn` doesn't run; the flow goes on.
- *               For a build-only reuse switch: `QA_REUSE_<THING>=<id>` (`qa-assist run --only <id>
+ *               For a build-only reuse switch: `QA_REUSE_<THING>=<id>` (`qagaze run --only <id>
  *               --env QA_REUSE_DECK=<id>`) skips the steps that create the costly item, e.g.
  *               `{ skip: REUSE && "reusing deck " + REUSE }`, and a `setup:` step opens it instead.
  *               (`skip()` inside a step skips the whole flow: that's for a missing key or feature.)

@@ -1,8 +1,8 @@
-// Decisions: the user's rulings on findings, committed at qa-assist/knowledge/decisions/<slug>.md.
+// Decisions: the user's rulings on findings, committed at qagaze/knowledge/decisions/<slug>.md.
 //   front matter  id, kind (intended | ignore | accept-until), match, reason, by, date, expires
 //   match         { fingerprint } | { category?, title: <regex> } | { url: <regex> }, each with optional flows: [ids]
 //   body          free text
-// `qa-assist decide` writes one; `qa-assist decisions` lists them. `qa-assist report` suppresses the findings an
+// `qagaze decide` writes one; `qagaze decisions` lists them. `qagaze report` suppresses the findings an
 // active decision matches (never a failed scripted check: the gate is facts) and lists expired ones to review.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -119,16 +119,16 @@ export function decisionsLine(ruled, decisions) {
 const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
 const decisionRef = (d) => `${d.meta.kind === "accept-until" ? "accepted" : d.meta.kind}${d.meta.expires ? ` until ${d.meta.expires}` : ""}: ${d.meta.reason ?? ""} \`${d.rel}\``;
 
-/** "Decisions to review" lines: expired decisions and ones qa-assist can't read. */
+/** "Decisions to review" lines: expired decisions and ones QAGaze can't read. */
 export function reviewLines(decisions) {
   return decisions
     .filter((d) => d.expired || d.error)
     .map((d) => (d.error ? `\`${d.id}\`: can't be used: ${d.error} \`${d.rel}\`` : `\`${d.id}\` (${d.meta.kind}) expired ${d.meta.expires}: ${d.meta.reason ?? ""} \`${d.rel}\``));
 }
 
-/** The decisions block of report.md and summary.md (between markers, refreshed by `qa-assist report`). */
+/** The decisions block of report.md and summary.md (between markers, refreshed by `qagaze report`). */
 export function decisionsMarkdown(ruled, findings, decisions) {
-  const L = ["<!-- qa-assist:decisions (refreshed by `qa-assist report`; edit outside these markers) -->", `**Decisions:** ${decisionsLine(ruled, decisions)}`];
+  const L = ["<!-- qagaze:decisions (refreshed by `qagaze report`; edit outside these markers) -->", `**Decisions:** ${decisionsLine(ruled, decisions)}`];
   const rows = (pick) => ruled.map((r, i) => r && pick(r) && { r, f: findings[i] }).filter(Boolean);
   const line = ({ r, f }) => `- [${cap(f.severity)}] ${f.title}${f.flow ? ` (${f.flow})` : ""}: ${decisionRef(r.decision)}`;
   const accepted = rows((r) => r.suppressed);
@@ -137,7 +137,7 @@ export function decisionsMarkdown(ruled, findings, decisions) {
   if (shown.length) L.push("", "**Failed checks with a decision (not suppressed, the gate is unchanged):**", ...shown.map(line));
   const review = reviewLines(decisions);
   if (review.length) L.push("", "**Decisions to review:**", ...review.map((x) => `- ${x}`));
-  L.push("<!-- /qa-assist:decisions -->");
+  L.push("<!-- /qagaze:decisions -->");
   return L.join("\n");
 }
 
@@ -178,12 +178,12 @@ function findingFromRun(qaDir, target) {
   return { finding, results, runDir };
 }
 
-export const DECIDE_HELP = `qa-assist decide <fingerprint | <run>:<finding id>> --kind <kind> --reason "..." [options]
-qa-assist decide --title <regex> [--category <c>] --kind <kind> --reason "..." [options]
-qa-assist decide --url <regex> --kind <kind> --reason "..." [options]
+export const DECIDE_HELP = `qagaze decide <fingerprint | <run>:<finding id>> --kind <kind> --reason "..." [options]
+qagaze decide --title <regex> [--category <c>] --kind <kind> --reason "..." [options]
+qagaze decide --url <regex> --kind <kind> --reason "..." [options]
 
-Record the user's ruling on a finding in qa-assist/knowledge/decisions/<slug>.md (commit it).
-  <fingerprint>        a bug id from \`qa-assist bugs\`
+Record the user's ruling on a finding in qagaze/knowledge/decisions/<slug>.md (commit it).
+  <fingerprint>        a bug id from \`qagaze bugs\`
   <run>:<finding id>   a finding of a judged run: run id, \`latest\` or a run dir; the finding's id (F2)
                        or its 1-based position
   --title <regex>      match findings whose title matches (case-insensitive); --category narrows it
@@ -197,7 +197,7 @@ Record the user's ruling on a finding in qa-assist/knowledge/decisions/<slug>.md
   --flows     only findings in these flows (comma-separated)
   --id        the file's slug (default: from the finding's title)
 
-\`qa-assist report\` moves matching findings to "Accepted by decisions": they don't count toward the
+\`qagaze report\` moves matching findings to "Accepted by decisions": they don't count toward the
 findings or the verdict. A failed scripted check is never suppressed and the gate never changes; the
 decision is shown next to it. intended / ignore set the bug's ledger status to wontfix. Recording the
 same match again updates that decision.`;
@@ -211,7 +211,7 @@ export function cmdDecide(argv) {
   if (!args.reason?.trim()) throw new UsageError('--reason "why" is required');
   if (args.expires != null && !DATE_RE.test(args.expires)) throw new UsageError("--expires: YYYY-MM-DD");
   if (args.kind === "accept-until" && !args.expires) throw new UsageError("accept-until needs --expires YYYY-MM-DD");
-  if (!target && !args.title && !args.url) throw new UsageError("give a <fingerprint>, <run>:<finding id>, --title <regex> or --url <regex> (qa-assist decide --help)");
+  if (!target && !args.title && !args.url) throw new UsageError("give a <fingerprint>, <run>:<finding id>, --title <regex> or --url <regex> (qagaze decide --help)");
   if (target && (args.title || args.url || args.category)) throw new UsageError("a target already names the finding: drop --title / --url / --category");
   if (args.category && !args.title) throw new UsageError("--category goes with --title <regex>");
   const qaDir = findQaDir();
@@ -256,12 +256,12 @@ export function cmdDecide(argv) {
     date: today(),
     ...(args.expires ? { expires: args.expires } : {}),
   };
-  const body = existing?.body ?? `\n# ${title ?? id}\n\n<!-- Free text: context for this decision (links, who agreed). qa-assist reads only the front matter. -->\n`;
+  const body = existing?.body ?? `\n# ${title ?? id}\n\n<!-- Free text: context for this decision (links, who agreed). QAGaze reads only the front matter. -->\n`;
   const file = existing?.file ?? path.join(dir, `${id}.md`);
   writeFileSync(file, formatDecision(meta, body));
   console.log(`${existing ? "updated" : "recorded"} decision ${id} (${args.kind}${args.expires ? ` until ${args.expires}` : ""}): ${path.relative(process.cwd(), file) || file}`);
 
-  // The bug it names closes now (intended / ignore), so `qa-assist bugs` agrees before the next report.
+  // The bug it names closes now (intended / ignore), so `qagaze bugs` agrees before the next report.
   const bug = match.fingerprint && bugs.get(match.fingerprint);
   if (bug && WONTFIX_KINDS.has(args.kind) && !(bug.meta.status === "wontfix" && bug.meta.decision === id)) {
     writeFileSync(bug.file, formatBug({ ...bug.meta, status: "wontfix", decision: id }, bug.body));
@@ -269,17 +269,17 @@ export function cmdDecide(argv) {
   }
   if (found?.finding.source === "check")
     console.log(c.yellow("note: this is a failed scripted check: the report shows the decision next to it but never suppresses it, and the gate doesn't change"));
-  console.log(`\`qa-assist report${found ? ` ${path.relative(process.cwd(), found.runDir) || "."}` : ""}\` applies it`);
+  console.log(`\`qagaze report${found ? ` ${path.relative(process.cwd(), found.runDir) || "."}` : ""}\` applies it`);
   return 0;
 }
 
-// ------------------------------------------------------------------ qa-assist decisions
+// ------------------------------------------------------------------ qagaze decisions
 
-export const DECISIONS_HELP = `qa-assist decisions [--json]
+export const DECISIONS_HELP = `qagaze decisions [--json]
 
-List the decisions in qa-assist/knowledge/decisions/: id, kind, what they match, reason, who and when.
+List the decisions in qagaze/knowledge/decisions/: id, kind, what they match, reason, who and when.
 Expired ones (past --expires) are flagged EXPIRED: they no longer match and the report lists them under
-"Decisions to review". Ones qa-assist can't read are flagged INVALID with the reason.`;
+"Decisions to review". Ones QAGaze can't read are flagged INVALID with the reason.`;
 
 export function cmdDecisions(argv) {
   const args = parseArgs(argv, { json: "bool", help: "bool" });
@@ -287,7 +287,7 @@ export function cmdDecisions(argv) {
   const qaDir = findQaDir();
   const all = loadDecisions(qaDir);
   if (args.json) return console.log(JSON.stringify(all.map((d) => ({ ...d.meta, file: d.rel, expired: d.expired, ...(d.error ? { error: d.error } : {}) })), null, 2)), 0;
-  if (!all.length) return console.log("no decisions in qa-assist/knowledge/decisions yet (`qa-assist decide` records one)"), 0;
+  if (!all.length) return console.log("no decisions in qagaze/knowledge/decisions yet (`qagaze decide` records one)"), 0;
   const describe = (m) =>
     [m?.fingerprint && `fingerprint ${m.fingerprint}`, m?.category && `category ${m.category}`, m?.title && `title /${m.title}/`, m?.url && `url /${m.url}/`, m?.flows?.length && `flows ${m.flows.join(",")}`].filter(Boolean).join(" · ");
   for (const d of all) {

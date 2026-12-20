@@ -22,7 +22,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, "..");
 const HARNESS = path.join(ROOT, "src", "harness.mjs");
 const SERVER = path.join(here, "fixtures", "app", "server.mjs");
-const CLI = path.join(ROOT, "bin", "qa-assist.mjs");
+const CLI = path.join(ROOT, "bin", "qagaze.mjs");
 const BUGS = "console-error,api-500,slow-page,layout-shift";
 const ready = (await playwrightChromium()) || findBrowser({});
 const noBrowser = !ready && "no Chromium installed";
@@ -238,7 +238,7 @@ test("config: budgets defaults, shorthands and validation", () => {
   assert.deepEqual(loadConfig(dir).budgets.lcpMs, { max: 3000, mode: "fail" });
   writeFileSync(path.join(dir, "qa.config.json"), JSON.stringify({ budgets: { lcpMs: { max: "fast" } } }));
   assert.throws(() => loadConfig(dir), /budgets\.lcpMs\.max/);
-  const tpl = JSON.parse(readFileSync(path.join(ROOT, "templates", "qa-assist", "qa.config.json"), "utf8"));
+  const tpl = JSON.parse(readFileSync(path.join(ROOT, "templates", "qagaze", "qa.config.json"), "utf8"));
   assert.deepEqual(loadBudgets(tpl.budgets), defaultBudgets(), "the template spells out the defaults");
 });
 
@@ -271,7 +271,7 @@ test("cli: budgets in fail mode fail the gate; a flow's front matter loosens its
   cpSync(SERVER, path.join(repo, "server.mjs"));
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, NO_COLOR: "1", QA_HEADED: "" } });
   assert.equal(qa("init", "--dir", repo).status, 0);
-  const qaDir = path.join(repo, "qa-assist");
+  const qaDir = path.join(repo, "qagaze");
   const cfgPath = path.join(qaDir, "qa.config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
   cfg.app = { ...cfg.app, baseUrl: `http://127.0.0.1:${port}`, start: `FIXTURE_BUGS=slow-page PORT=${port} PID_FILE=server.pid node server.mjs`, stop: "kill $(cat server.pid)", healthPath: "/healthz", startTimeoutSec: 20 };

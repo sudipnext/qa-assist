@@ -1,15 +1,20 @@
 #!/bin/sh
-# Install qa-assist from git (no global npm install):
-#   curl -fsSL https://raw.githubusercontent.com/sudipnext/qa-assist/main/install.sh | sh
-# Clones (or updates) the tool into ~/.qa-assist, installs its dependency (Playwright) and a Chromium
-# for it, links `qa-assist` into ~/.local/bin and installs the agent skill. Override with
-# QA_ASSIST_HOME, QA_ASSIST_BIN, QA_ASSIST_REPO.
+# Install QAGaze from git (no global npm install):
+#   curl -fsSL https://raw.githubusercontent.com/sudipnext/qagaze/main/install.sh | sh
+# Clones (or updates) the tool into ~/.qagaze, installs its dependency (Playwright) and a Chromium for it,
+# links `qagaze` into ~/.local/bin and installs the agent skill. Override with QAGAZE_HOME, QAGAZE_BIN,
+# QAGAZE_REPO (the QA_ASSIST_* names from before 0.6 still work). A clone from before the rename
+# (~/.qa-assist) is updated where it is.
 set -e
-REPO="${QA_ASSIST_REPO:-https://github.com/sudipnext/qa-assist.git}"
-DIR="${QA_ASSIST_HOME:-$HOME/.qa-assist}"
-BIN="${QA_ASSIST_BIN:-$HOME/.local/bin}"
+REPO="${QAGAZE_REPO:-${QA_ASSIST_REPO:-https://github.com/sudipnext/qagaze.git}}"
+DIR="${QAGAZE_HOME:-$QA_ASSIST_HOME}"
+if [ -z "$DIR" ]; then
+  DIR="$HOME/.qagaze"
+  [ ! -d "$DIR" ] && [ -d "$HOME/.qa-assist/.git" ] && DIR="$HOME/.qa-assist"
+fi
+BIN="${QAGAZE_BIN:-${QA_ASSIST_BIN:-$HOME/.local/bin}}"
 
-command -v git >/dev/null 2>&1 || { echo "qa-assist: git is required" >&2; exit 1; }
+command -v git >/dev/null 2>&1 || { echo "qagaze: git is required" >&2; exit 1; }
 if [ -d "$DIR/.git" ]; then
   echo "updating $DIR"
   git -C "$DIR" pull --ff-only --quiet
@@ -18,8 +23,14 @@ else
   git clone --depth 1 --quiet "$REPO" "$DIR"
 fi
 mkdir -p "$BIN"
-ln -sf "$DIR/bin/qa-assist" "$BIN/qa-assist"
-echo "linked $BIN/qa-assist"
+ln -sf "$DIR/bin/qagaze" "$BIN/qagaze"
+echo "linked $BIN/qagaze"
+# The command was `qa-assist` before 0.6: drop that link, but only when it's ours (points into this clone).
+if [ -L "$BIN/qa-assist" ]; then
+  case "$(readlink "$BIN/qa-assist")" in
+    "$DIR"/*) rm -f "$BIN/qa-assist" && echo "removed $BIN/qa-assist (the old name; use qagaze)" ;;
+  esac
+fi
 
 # Playwright, pinned in package.json: the CLI runs every flow with it.
 PW_VERSION=$(sed -n 's/.*"@playwright\/test": *"\([^"]*\)".*/\1/p' "$DIR/package.json")
@@ -49,10 +60,10 @@ else
   echo "no browser found: after installing Node.js, run: npx playwright install chromium" >&2
 fi
 
-"$BIN/qa-assist" install-skill || echo "skill install failed; run: qa-assist install-skill --agent claude" >&2
+"$BIN/qagaze" install-skill || echo "skill install failed; run: qagaze install-skill --agent claude" >&2
 
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "
 add $BIN to your PATH, e.g. in ~/.zshrc or ~/.bashrc:
   export PATH=\"$BIN:\$PATH\"" ;; esac
 echo "
-done: run \`qa-assist --help\`, then ask your agent \"Set up qa-assist in this repo\"."
+done: run \`qagaze --help\`, then ask your agent \"Set up QAGaze in this repo\"."

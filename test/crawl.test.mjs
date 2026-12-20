@@ -1,4 +1,4 @@
-// `qa-assist crawl` against the fixture app (test/fixtures/app/server.mjs): the planted crawl bugs
+// `qagaze crawl` against the fixture app (test/fixtures/app/server.mjs): the planted crawl bugs
 // show up in results.json, /logout and the external link aren't visited, --depth and --max-pages
 // hold, and a clean app passes the gate. Browser parts need Chromium; skipped otherwise.
 import { test } from "node:test";
@@ -15,7 +15,7 @@ import { playwrightChromium } from "../src/run.mjs";
 import { findBrowser, UsageError } from "../src/util.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 const ready = (await playwrightChromium()) || findBrowser({});
 
 const freePort = () =>
@@ -59,22 +59,22 @@ test("a crawl run needs no matches_spec for a pass verdict", () => {
   assert.ok(validateJudgments(j, asRun, ".").errors.some((e) => /matches_spec/.test(e)));
 });
 
-test("qa-assist crawl on the fixture app", { skip: !ready && "no Chromium installed", timeout: 300_000 }, async () => {
+test("qagaze crawl on the fixture app", { skip: !ready && "no Chromium installed", timeout: 300_000 }, async () => {
   const port = await freePort();
-  const repo = mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "qa-assist-crawl-"));
+  const repo = mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "qagaze-crawl-"));
   cpSync(path.join(here, "fixtures", "app", "server.mjs"), path.join(repo, "server.mjs"));
   const env = { ...process.env, NO_COLOR: "1", QA_HEADED: "" };
   delete env.FIXTURE_BUGS;
   const qa = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: "utf8", env });
   assert.equal(qa("init", "--dir", repo).status, 0);
-  const cfgPath = path.join(repo, "qa-assist", "qa.config.json");
+  const cfgPath = path.join(repo, "qagaze", "qa.config.json");
   const base = JSON.parse(readFileSync(cfgPath, "utf8"));
   const useApp = (bugs) => {
     const start = `${bugs ? `FIXTURE_BUGS=${bugs} ` : ""}PORT=${port} PID_FILE=server.pid node server.mjs`;
     writeFileSync(cfgPath, JSON.stringify({ ...base, app: { ...base.app, baseUrl: `http://127.0.0.1:${port}`, start, stop: "kill $(cat server.pid)", healthPath: "/healthz", startTimeoutSec: 20 } }));
   };
   const latest = () => {
-    const dir = path.join(repo, "qa-assist", "reports", readlinkSync(path.join(repo, "qa-assist", "reports", "latest")));
+    const dir = path.join(repo, "qagaze", "reports", readlinkSync(path.join(repo, "qagaze", "reports", "latest")));
     return { dir, r: JSON.parse(readFileSync(path.join(dir, "results.json"), "utf8")) };
   };
 
@@ -118,7 +118,7 @@ test("qa-assist crawl on the fixture app", { skip: !ready && "no Chromium instal
   assert.match(r.flows[0].steps[0].name, /^1\. \/$/);
   assert.match(r.flows[0].error, /1 broken link \(\/careers 404\).*uncaught page errors on \/blog/);
   const summary = readFileSync(path.join(dir, "summary.md"), "utf8");
-  assert.match(summary, /^# Crawl run /);
+  assert.match(summary, /^# QAGaze crawl run /);
   assert.match(summary, /## Crawl/);
   assert.ok(!summary.includes("Frozen:"));
   assert.match(summary, /\| \d+ \| \/careers \| 404 \| \/ \| 1 \| HTTP 404; 1 console error \|/);

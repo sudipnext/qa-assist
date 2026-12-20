@@ -1,4 +1,4 @@
-// Tiny app used only by qa-assist's own tests. Not an example of anything.
+// Tiny app used only by qagaze's own tests. Not an example of anything.
 //
 // App pages: / (home), /login, /dashboard (needs the session cookie), /export (download link).
 // Always-on planted problems: /dashboard requests a missing avatar (404) and logs a console error.

@@ -13,7 +13,7 @@ import { playwrightChromium } from "../src/run.mjs";
 import { findBrowser } from "../src/util.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
+const CLI = path.join(here, "..", "bin", "qagaze.mjs");
 const RUNTIME = path.join(here, "..", "runtime", "qa.mjs");
 const posix = process.platform !== "win32";
 const noBrowser = !((await playwrightChromium()) || findBrowser({})) && "no Chromium installed";
@@ -79,9 +79,9 @@ const events = (runDir) => read(path.join(runDir, "live.jsonl")).split("\n").fil
 async function setup(flows) {
   const server = http.createServer((q, s) => s.end("ok")).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
-  const repo = mkdtempSync(path.join(os.tmpdir(), "qa-assist-live-"));
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-live-"));
   assert.equal(await (await cli(repo, ["init", "--dir", repo])).done, 0);
-  const qaDir = path.join(repo, "qa-assist");
+  const qaDir = path.join(repo, "qagaze");
   const cfgPath = path.join(qaDir, "qa.config.json");
   const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
   cfg.app = { ...cfg.app, baseUrl: `http://127.0.0.1:${server.address().port}`, healthPath: "/", start: "" };
@@ -104,7 +104,7 @@ async function setup(flows) {
 }
 
 test("live: steps reach live.jsonl, live.md and stdout while the flow runs; watch exit codes", { skip, timeout: 90_000 }, async () => {
-  const hold = path.join(os.tmpdir(), `qa-assist-hold-${process.pid}-${Date.now()}`);
+  const hold = path.join(os.tmpdir(), `qagaze-hold-${process.pid}-${Date.now()}`);
   const t = await setup({ slow: { steps: [{ name: "open", delay: 150 }, { name: "save", delay: 150 }], note: "password is $QA_PASSWORD", hold } });
   try {
     const r = cli(t.repo, ["run", "--skip-start", "--fail-fast"]);
@@ -153,7 +153,7 @@ test("live: steps reach live.jsonl, live.md and stdout while the flow runs; watc
 });
 
 test("stop: the running flow is stopped (not failed), its dependents skipped, its browser gone", { skip, timeout: 90_000 }, async () => {
-  const browserPid = path.join(os.tmpdir(), `qa-assist-browser-${process.pid}-${Date.now()}`);
+  const browserPid = path.join(os.tmpdir(), `qagaze-browser-${process.pid}-${Date.now()}`);
   const t = await setup({
     hang: { steps: [{ name: "one", delay: 50 }], hang: true, browser: browserPid },
     dep: { after: ["hang"], steps: [{ name: "x" }] },
@@ -179,7 +179,7 @@ test("stop: the running flow is stopped (not failed), its dependents skipped, it
     const results = JSON.parse(read(path.join(runDir, "results.json")));
     const byId = Object.fromEntries(results.flows.map((f) => [f.id, f]));
     assert.equal(byId.hang.status, "stopped");
-    assert.match(byId.hang.error, /stopped by qa-assist stop/);
+    assert.match(byId.hang.error, /stopped by qagaze stop/);
     assert.equal(byId.hang.steps.length, 1);
     assert.equal(byId.dep.status, "skipped");
     assert.equal(byId.dep.error, "after hang was stopped");
@@ -294,8 +294,8 @@ test("--env: passed to the script and recorded; secret-looking and reserved keys
     };
     await refused(["--only", "a", "--env", "OPENAI_API_KEY=sk-123"], /--env OPENAI_API_KEY: looks like a secret.*\.env\.qa/);
     for (const k of ["ADMIN_PASSWORD", "GH_TOKEN", "CLIENT_SECRET"]) await refused(["--only", "a", "--env", `${k}=x`], /looks like a secret/);
-    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: set by qa-assist itself/);
-    await refused(["--only", "a", "--env", "QA_BROWSER_PATH=/bin/false"], /set by qa-assist itself/);
+    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: set by QAGaze itself/);
+    await refused(["--only", "a", "--env", "QA_BROWSER_PATH=/bin/false"], /set by QAGaze itself/);
     await refused(["--only", "a", "--env", "no-equals"], /expected KEY=VALUE/);
     // A QA run (no --only, or several ids) never takes a reuse switch.
     await refused(["--env", "QA_REUSE_DECK=d1"], /--env QA_REUSE_DECK: a reuse switch is for building one flow \(--only <id>\)/);
@@ -324,12 +324,12 @@ test("--env: passed to the script and recorded; secret-looking and reserved keys
     assert.equal(res.run.reuse, true);
     assert.equal(res.run.frozen, false);
     const summary = read(path.join(t.latest(), "summary.md"));
-    assert.match(summary, /^# Build run \(reused state\) /);
+    assert.match(summary, /^# QAGaze build run \(reused state\) /);
     assert.match(summary, /- Env \(--env\): `QA_REUSE_DECK=d1` `DECK_SIZE=3,4=x`/);
     assert.match(summary, /\*\*Warning:\*\* build run \(reused state\): QA_REUSE_DECK=d1 skipped the steps that create it; not a QA result/);
     assert.doesNotMatch(summary, /- Frozen:/);
     const html = read(path.join(t.latest(), "report.html"));
-    assert.ok(html.includes("<title>Build run (reused state): ") && html.includes("QA_REUSE_DECK=d1 skipped the steps"));
+    assert.ok(html.includes("<title>QAGaze build run (reused state): ") && html.includes("QA_REUSE_DECK=d1 skipped the steps"));
     const rep = await run(t.repo, "report");
     assert.match(rep.out, /warning: build run \(reused state\): QA_REUSE_DECK=d1/);
   } finally {
@@ -338,7 +338,7 @@ test("--env: passed to the script and recorded; secret-looking and reserved keys
 });
 
 test("frozen scripts: a script edited during the run marks it not frozen", { skip, timeout: 90_000 }, async () => {
-  const hold = path.join(os.tmpdir(), `qa-assist-hold-${process.pid}-${Date.now()}`);
+  const hold = path.join(os.tmpdir(), `qagaze-hold-${process.pid}-${Date.now()}`);
   const t = await setup({ edit: { steps: [{ name: "one" }], hold }, other: { steps: [{ name: "two" }] } });
   try {
     const r = cli(t.repo, ["run", "--skip-start"]);

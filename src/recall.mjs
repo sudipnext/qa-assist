@@ -4,8 +4,8 @@
 //   knowledge/lessons.md     app-wide lessons, kept short (knowledge.lessonsMaxLines)
 //   knowledge/app.md         the app's routes and features
 //   knowledge/archive/       fixed bugs moved out of knowledge/bugs by `knowledge --check --apply`
-// `qa-assist recall` prints one capped Markdown brief for a flow, a route, source files or a git diff;
-// `qa-assist knowledge --check` lists what to clean up. Nobody needs to read knowledge/ whole.
+// `qagaze recall` prints one capped Markdown brief for a flow, a route, source files or a git diff;
+// `qagaze knowledge --check` lists what to clean up. Nobody needs to read knowledge/ whole.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { listFlows } from "./flows.mjs";
@@ -372,12 +372,12 @@ export function renderRecall(data, { cap = KNOWLEDGE_DEFAULTS.recallLines } = {}
     L.push(`## Open bugs (${data.bugs.length})`);
     if (!data.bugs.length) L.push("None open or regressed for these flows.");
     for (const b of data.bugs.slice(0, bugsCap)) L.push(`- **${b.status}** ${b.severity ?? "?"}: ${b.title} (${b.flows.join(", ")}) · last seen ${b.lastSeen?.run ?? "?"} ${day(b.lastSeen?.date).slice(0, 10)} · \`${b.id}\``);
-    if (data.bugs.length > bugsCap) L.push(`- … ${data.bugs.length - bugsCap} more: \`qa-assist bugs --status open,regressed\``);
+    if (data.bugs.length > bugsCap) L.push(`- … ${data.bugs.length - bugsCap} more: \`qagaze bugs --status open,regressed\``);
     L.push("");
     if (data.decisions.length) {
       L.push(`## Decisions that apply (${data.decisions.length})`);
       for (const d of data.decisions.slice(0, decCap)) L.push(`- \`${d.id}\` ${d.kind}${d.expires ? ` until ${d.expires}` : ""}: ${d.reason} (${describeMatch(d.match)})`);
-      if (data.decisions.length > decCap) L.push(`- … ${data.decisions.length - decCap} more: \`qa-assist decisions\``);
+      if (data.decisions.length > decCap) L.push(`- … ${data.decisions.length - decCap} more: \`qagaze decisions\``);
       L.push("");
     }
   }
@@ -399,8 +399,8 @@ export function renderRecall(data, { cap = KNOWLEDGE_DEFAULTS.recallLines } = {}
       B.push(`Notes (\`${note.file}\`):`);
       const cut = note.lines.length > room - 1;
       B.push(...note.lines.slice(0, cut ? room - 2 : note.lines.length));
-      if (cut) B.push(`… ${note.lines.length - (room - 2)} more lines: \`qa-assist recall ${f.id}\` or read \`${note.file}\``);
-    } else B.push(`Notes: ${note.lines.length} lines in \`${note.file}\` (\`qa-assist recall ${f.id}\`)`);
+      if (cut) B.push(`… ${note.lines.length - (room - 2)} more lines: \`qagaze recall ${f.id}\` or read \`${note.file}\``);
+    } else B.push(`Notes: ${note.lines.length} lines in \`${note.file}\` (\`qagaze recall ${f.id}\`)`);
     B.push("");
     flowBlocks.push(B);
   }
@@ -413,7 +413,7 @@ export function renderRecall(data, { cap = KNOWLEDGE_DEFAULTS.recallLines } = {}
       used += B.length;
     } else left.push(data.flows[i].id);
   }
-  if (left.length) L.push(`Not shown (no room): ${left.join(", ")}. Recall them one at a time: \`qa-assist recall <id>\`.`, "");
+  if (left.length) L.push(`Not shown (no room): ${left.join(", ")}. Recall them one at a time: \`qagaze recall <id>\`.`, "");
 
   if (lessonsCap) {
     L.push(`## Lessons (\`${data.lessons.file}\`${data.lessons.total > lessonsCap ? `, first ${lessonsCap} of ${data.lessons.total} lines` : ""})`);
@@ -429,8 +429,8 @@ function describeMatch(m) {
   return [m?.fingerprint && `fingerprint ${m.fingerprint}`, m?.category && `category ${m.category}`, m?.title && `title /${m.title}/`, m?.url && `url /${m.url}/`, m?.flows?.length && `flows ${m.flows.join(",")}`].filter(Boolean).join(" · ");
 }
 
-export const RECALL_HELP = `qa-assist recall <flow-id…> [--json] [--lines N]
-qa-assist recall --route <path> | --files <path…> | --changed [--base main]
+export const RECALL_HELP = `qagaze recall <flow-id…> [--json] [--lines N]
+qagaze recall --route <path> | --files <path…> | --changed [--base main]
 
 Print one short Markdown brief (at most knowledge.recallLines lines, default ${KNOWLEDGE_DEFAULTS.recallLines}) with what the
 knowledge store knows about the matched flows: open and regressed bugs, decisions that apply, the flow
@@ -452,7 +452,7 @@ export function cmdRecall(argv) {
   if (!Number.isInteger(cap) || cap < 10) throw new UsageError("--lines: a whole number, 10 or more");
   if (args.base && !args.changed) throw new UsageError("--base goes with --changed");
   const modes = [args._.length && !args.files ? "flow" : null, args.route && "route", args.files && "files", args.changed && "changed"].filter(Boolean);
-  if (modes.length !== 1) throw new UsageError("recall one of: <flow-id…>, --route <path>, --files <path…>, --changed (qa-assist recall --help)");
+  if (modes.length !== 1) throw new UsageError("recall one of: <flow-id…>, --route <path>, --files <path…>, --changed (qagaze recall --help)");
   const flowsList = listFlows(qaDir);
   const query = {};
   if (modes[0] === "flow") {
@@ -472,7 +472,7 @@ export function cmdRecall(argv) {
   return 0;
 }
 
-/** A path given on the command line, made relative to the repo root (qa-assist/..). */
+/** A path given on the command line, made relative to the repo root (qagaze/..). */
 function repoRel(qaDir, p) {
   const root = path.dirname(qaDir);
   const abs = path.resolve(process.cwd(), p);
@@ -498,7 +498,7 @@ export function referencedPaths(text) {
   return [...out];
 }
 
-/** Where a referenced path would live: the repo root, else qa-assist/ (notes often say `flows/x.md`). */
+/** Where a referenced path would live: the repo root, else qagaze/ (notes often say `flows/x.md`). */
 function pathExists(qaDir, p) {
   if (/^(?:reports|\.env)/.test(p) || /(?:^|\/)reports\//.test(p)) return true; // run output and secrets aren't committed
   return existsSync(path.join(path.dirname(qaDir), p)) || existsSync(path.join(qaDir, p)) || existsSync(path.join(knowledgeDir(qaDir), p));
@@ -518,7 +518,7 @@ export function checkKnowledge(qaDir) {
   }
   for (const d of loadDecisions(qaDir)) {
     if (d.error) todo.push({ kind: "invalid-decision", id: d.id, file: d.rel, message: `decision ${d.id} can't be used: ${d.error}: fix or delete it` });
-    else if (d.expired) todo.push({ kind: "expired-decision", id: d.id, file: d.rel, message: `decision ${d.id} (${d.meta.kind}) expired ${d.meta.expires}: ask the user whether to renew it (\`qa-assist decide … --expires\`) or delete the file` });
+    else if (d.expired) todo.push({ kind: "expired-decision", id: d.id, file: d.rel, message: `decision ${d.id} (${d.meta.kind}) expired ${d.meta.expires}: ask the user whether to renew it (\`qagaze decide … --expires\`) or delete the file` });
   }
 
   const notes = loadFlowNotes(qaDir);
@@ -555,9 +555,9 @@ export function archiveBugs(qaDir, items) {
   return moved;
 }
 
-export const KNOWLEDGE_HELP = `qa-assist knowledge [--check [--apply]] [--json]
+export const KNOWLEDGE_HELP = `qagaze knowledge [--check [--apply]] [--json]
 
-Without --check: what the knowledge store (qa-assist/knowledge/) holds, in one line per part.
+Without --check: what the knowledge store (qagaze/knowledge/) holds, in one line per part.
 --check   a to-do list for the agent (exit 0 always):
             bugs fixed more than knowledge.archiveAfterRuns (default ${KNOWLEDGE_DEFAULTS.archiveAfterRuns}) runs ago
             expired (or unreadable) decisions
@@ -588,7 +588,7 @@ export function cmdKnowledge(argv) {
     if (args.json) return console.log(JSON.stringify(summary, null, 2)), 0;
     console.log(`bugs: ${Object.entries(summary.bugs).map(([s, n]) => `${n} ${s}`).join(" · ")} · ${archived} archived`);
     console.log(`decisions: ${summary.decisions} · flow notes: ${summary.flowNotes} · lessons.md: ${summary.lessonsLines} lines · app.md: ${summary.appLines} lines`);
-    console.log(c.dim("Recall a slice with `qa-assist recall <flow>`; clean up with `qa-assist knowledge --check`."));
+    console.log(c.dim("Recall a slice with `qagaze recall <flow>`; clean up with `qagaze knowledge --check`."));
     return 0;
   }
   const todo = checkKnowledge(qaDir);

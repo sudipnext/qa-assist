@@ -1,4 +1,4 @@
-// qa-assist flow: smoke spec:8a750421d362
+// qagaze flow: smoke spec:8a750421d362
 import { flow, step, expect, env } from "../lib/qa.mjs";
 export default flow("Home page loads", async ({ page }) => {
   await step("1. Open home", async () => {
