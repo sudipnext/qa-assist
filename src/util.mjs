@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { loadBudgets } from "./budgets.mjs";
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PKG = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"));
@@ -63,6 +64,8 @@ export function loadConfig(qaDir) {
     },
     browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, trace: "on-failure", ...(raw.browser ?? {}) },
     checks: loadChecks(raw.checks, p),
+    // Page budgets (console errors, failed requests, LCP, CLS): { name: { max, mode } } for all four.
+    budgets: loadBudgets(raw.budgets, p),
     maskSelectors: raw.maskSelectors ?? [],
     flowTimeout: raw.flowTimeout ?? "10m",
     redactEnv: raw.redactEnv ?? [],

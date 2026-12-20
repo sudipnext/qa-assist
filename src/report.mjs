@@ -161,12 +161,17 @@ export function gateCounts(g) {
   return `${g.passed} passed, ${g.failed} failed, ${g.skipped} skipped${g.unbuilt ? ` (${g.unbuilt} not built${g.strict ? ", --strict: fails the gate" : ""})` : ""}${g.stopped ? `, ${g.stopped} stopped` : ""}${checkCounts(g)}`;
 }
 
-const CHECK_LABEL = { a11y: "a11y violation" };
+const CHECK_LABEL = { a11y: ["a11y violation", "a11y violations"], budgets: ["budget breach", "budget breaches"] };
 /** " · 2 a11y violations (warn)" for each automatic check that ran; "" for old results. */
 export function checkCounts(g) {
   return Object.entries(g.checks ?? {})
     .filter(([, x]) => x.mode !== "off")
-    .map(([k, x]) => ` · ${x.count} ${CHECK_LABEL[k] ?? k}${x.count === 1 ? "" : "s"} (${x.failed ? "fail: fails the gate" : x.mode})`)
+    .map(([k, x]) => {
+      const [one, many] = CHECK_LABEL[k] ?? [k, `${k}s`];
+      // A check with per-item modes (budgets): only `failing` of them fail the gate.
+      const how = x.failed ? (x.failing != null && x.failing < x.count ? `fail: ${x.failing} fail the gate` : "fail: fails the gate") : x.failing === 0 && x.count > 0 ? "warn" : x.mode;
+      return ` · ${x.count} ${x.count === 1 ? one : many} (${how})`;
+    })
     .join("");
 }
 
@@ -255,7 +260,7 @@ ${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thu
         .join("\n\n");
       const flowErr = !failedAt && f.error ? esc(`error: ${f.error}`) : "";
       const arts = (f.artifacts ?? []).map((a) => (a.path ? `<a href="${esc(a.path)}">${esc(a.name)}</a>` : `<span class="t-bad">${esc(a.name)}: ${esc(a.error)}</span>`)).join(" · ");
-      const a11y = a11yTable(f, r);
+      const a11y = a11yTable(f, r) + budgetTable(f, r);
       const trace = f.traceZip ? `<div class="lbl small">Playwright trace: <a href="${esc(f.traceZip)}">${esc(f.traceZip)}</a> <span class="mono">npx playwright show-trace ${esc(f.traceZip)}</span></div>` : "";
       return `<div class="card" id="flow-${esc(f.id)}"><div class="head"><div><b>${esc(f.id)}</b> <span class="lbl">· ${esc(f.title)} · ${f.steps.length} steps · ${sec(f.ms)}${f.scriptState && f.scriptState !== "ok" ? ` · script ${esc(f.scriptState)}` : ""}</span></div>${status}</div>
 ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr ? `<pre class="mono">${[detail, flowErr].filter(Boolean).join("\n\n")}</pre>` : ""}${f.errorScreenshot ? `<img class="thumb" src="${esc(f.errorScreenshot)}" alt="flow error">` : ""}${arts ? `<div class="lbl small">Artifacts: ${arts}</div>` : ""}${a11y}${trace}</div>`;
@@ -306,6 +311,25 @@ function a11yTable(f, r) {
     .join("");
   return `<div class="a11y"><div class="lbl small">Accessibility (${esc(ch.mode)}${ch.mode === "fail" ? ": fails the gate" : ""}): ${f.a11y.length} violation${f.a11y.length === 1 ? "" : "s"}</div>
 <table class="small"><tr><th>Impact</th><th>Rule</th><th>What's wrong</th><th>Step</th><th>Elements</th></tr>${rows}</table></div>`;
+}
+
+const BUDGET_UNIT = { lcpMs: " ms" };
+const BUDGET_NAME = { consoleErrors: "Console errors", failedRequests: "Failed requests", lcpMs: "LCP", cls: "CLS" };
+/** A flow's budgets: each one checked, its actual value, its limit and the step where the worst value happened. */
+function budgetTable(f, r) {
+  const ch = r.gate.checks?.budgets;
+  if (!ch || ch.mode === "off" || !f.budgets?.length) return "";
+  const n = f.budgets.filter((b) => b.breached).length;
+  const rows = f.budgets
+    .map((b) => {
+      const s = b.step != null ? f.steps.find((x) => x.index === b.step) : null;
+      const u = BUDGET_UNIT[b.name] ?? "";
+      const pill = b.breached ? `<span class="pill ${b.mode === "fail" ? "bad" : "warn"}">over (${esc(b.mode)})</span>` : `<span class="pill ok">ok</span>`;
+      return `<tr><td>${pill}</td><td>${esc(BUDGET_NAME[b.name] ?? b.name)}</td><td>${b.actual ?? "–"}${b.actual != null ? u : ""}</td><td>${b.max}${u}</td><td>${s ? `#${s.index} ${esc(s.name)}` : "–"}</td></tr>`;
+    })
+    .join("");
+  return `<div class="a11y"><div class="lbl small">Budgets: ${n ? `${n} breached${f.budgets.some((b) => b.breached && b.mode === "fail") ? " · fails the gate" : ""}` : "all within limits"}</div>
+<table class="small"><tr><th>Result</th><th>Budget</th><th>Actual</th><th>Max</th><th>Worst at step</th></tr>${rows}</table></div>`;
 }
 
 const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);

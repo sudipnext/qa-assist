@@ -11,7 +11,7 @@
 //
 // Each step: runs, then takes a masked screenshot (viewport JPEG, written at once as
 // screens/<flow>/NN-<step>.jpg or NN-<step>-FAILED.jpg) and records URL, title, visible text,
-// console errors, failed requests and timing. Everything is printed as `QA_EVENT {json}` lines on
+// console errors, failed requests, web vitals (LCP, CLS) and timing. Everything is printed as `QA_EVENT {json}` lines on
 // stdout (step-start when a step begins, step when it ends), which the qa-assist runner shows live
 // and turns into results.json. The runner, not this file, decides pass/fail.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -121,6 +121,8 @@ export function flow(title, fn, { viewport, timeout } = {}) {
     const timeoutMs = toMs(timeout) ?? H.flowTimeoutMs ?? toMs(E.QA_FLOW_TIMEOUT) ?? 10 * 60_000;
     const context = await H.browser.newContext({ viewport: vp, ignoreHTTPSErrors: true, acceptDownloads: true, baseURL: env.baseUrl });
     if (TRACE !== "off") await context.tracing.start({ title, screenshots: true, snapshots: true }).catch(() => {});
+    // Web vitals for the page budgets: buffered observers in every document, read after each step.
+    await context.addInitScript(VITALS_INIT).catch(() => {});
     const page = await context.newPage();
     // a11ySeen: rule id + target already reported in this flow, so a later step doesn't repeat it.
     const state = { page, context, stepIndex: 0, console: [], failed: [], soft: null, anyFailed: false, done: false, a11ySeen: new Set() };
@@ -242,6 +244,7 @@ export async function step(name, fn, opts = {}) {
     );
   }
   const info = await pageInfo(s.page);
+  const vitals = await readVitals(s.page);
   if (s.done) throw new QaTimeout("flow already ended");
   // After the screenshot, so axe's work never shows in it. Absent when off or opted out.
   const a11y = A11Y_ON && opts.a11y !== false ? await a11yCheck(s) : undefined;
@@ -258,6 +261,7 @@ export async function step(name, fn, opts = {}) {
     ...info,
     console: s.console.slice(0, 30),
     failedRequests: s.failed.slice(0, 30),
+    ...(vitals ? { vitals } : {}),
     ...(a11y ? (a11y.error ? { a11y: [], a11yError: a11y.error } : { a11y: a11y.violations }) : {}),
   });
   if (status === "failed" && (FAIL_FAST || !(opts.soft || softOnly))) throw new QaStepFailed(`step ${index} "${name}": ${error}`);
@@ -457,6 +461,48 @@ async function shot(state, name, { full = false, png = false } = {}) {
     ...(png ? { type: "png" } : { type: "jpeg", quality: 80 }),
   });
   return rel;
+}
+
+// Web vitals of the current document, kept on window.__qaVitals by buffered PerformanceObservers
+// (an init script, so they run before the page's own scripts; a navigation starts over):
+//   lcp  largest-contentful-paint startTime in ms since navigation (null: nothing painted yet)
+//   cls  cumulative layout shift as Chrome reports it: the largest session window (shifts < 1 s
+//        apart, 5 s at most), leaving out shifts right after user input (hadRecentInput)
+const VITALS_INIT = () => {
+  if (window !== window.top || window.__qaVitals) return;
+  const v = (window.__qaVitals = { lcp: null, cls: 0 });
+  let win = 0;
+  let first = 0;
+  let last = 0;
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) v.lcp = e.startTime;
+    }).observe({ type: "largest-contentful-paint", buffered: true });
+  } catch {}
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.hadRecentInput) continue;
+        if (win && e.startTime - last < 1000 && e.startTime - first < 5000) win += e.value;
+        else {
+          win = e.value;
+          first = e.startTime;
+        }
+        last = e.startTime;
+        if (win > v.cls) v.cls = win;
+      }
+    }).observe({ type: "layout-shift", buffered: true });
+  } catch {}
+};
+
+/** { lcp, cls } for the step's page (lcp in whole ms, cls to 4 places), or undefined when unknown. */
+async function readVitals(page) {
+  return page
+    .evaluate(() => {
+      const v = window.__qaVitals;
+      return v ? { lcp: v.lcp == null ? null : Math.round(v.lcp), cls: Math.round(v.cls * 10000) / 10000 } : undefined;
+    })
+    .catch(() => undefined);
 }
 
 // Playwright's own screenshot-mask overlays (gone after the capture, excluded in case one lingers).

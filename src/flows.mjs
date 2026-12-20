@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { sha12, UsageError } from "./util.mjs";
+import { parseFlowBudgets } from "./budgets.mjs";
 
 /** Flow scripts are qa-assist/scripts/<id>.flow.mjs. */
 export const SCRIPT_EXT = ".flow.mjs";
@@ -15,18 +16,29 @@ export const legacyK6Hint = (id) =>
   `scripts/${id}${K6_EXT} is a k6 script from qa-assist < 0.6; rewrite it as scripts/${id}${SCRIPT_EXT} with lib/qa.mjs (see qa-assist/AGENTS.md, "build scripts"), then \`qa-assist stamp ${id}\` and delete the .k6.js file`;
 const HEADER_RE = /^\/\/ qa-assist flow: (\S+) spec:([0-9a-f]{12}|none)\s*$/m;
 
-/** Minimal front matter: `key: value` and `key: [a, b]` lines between --- fences. */
+/**
+ * Minimal front matter: `key: value` and `key: [a, b]` lines between --- fences. A key with no value
+ * followed by indented `sub: value` lines becomes an object of strings (used by `budgets:`).
+ */
 export function parseFrontMatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!m) return { meta: {}, body: text };
   const meta = {};
+  let parent = null; // the last top-level key with no value, which indented lines belong to
   for (const line of m[1].split(/\r?\n/)) {
+    const sub = /^\s+([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
+    if (sub && parent) {
+      if (typeof meta[parent] !== "object") meta[parent] = {};
+      meta[parent][sub[1]] = sub[2].replace(/\s+#\s.*$/, "").trim().replace(/^["']|["']$/g, "");
+      continue;
+    }
     const kv = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
     if (!kv) continue;
     let v = kv[2].replace(/\s+#\s.*$/, "").trim(); // `key: value   # a comment`
     if (/^\[.*\]$/.test(v)) v = v.slice(1, -1).split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
     else v = v.replace(/^["']|["']$/g, "");
     meta[kv[1]] = v;
+    parent = v === "" || /^#(\s|$)/.test(v) ? kv[1] : null;
   }
   return { meta, body: text.slice(m[0].length) };
 }
@@ -39,7 +51,7 @@ export function listFlows(qaDir) {
   const scripts = scriptFiles.filter((f) => f.endsWith(SCRIPT_EXT));
   const k6Scripts = scriptFiles.filter((f) => f.endsWith(K6_EXT));
   const byId = new Map();
-  const blank = (id) => ({ id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, spec: null, specHash: null, script: null, scriptSpecHash: null });
+  const blank = (id) => ({ id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, budgets: null, spec: null, specHash: null, script: null, scriptSpecHash: null });
 
   for (const f of specs) {
     const file = path.join(flowsDir, f);
@@ -54,6 +66,8 @@ export function listFlows(qaDir) {
       after: asList(meta.after),
       restart: meta.restart || null,
       timeout: meta.timeout || null,
+      // Front matter `budgets:` (raw; budgets.mjs parses it): overrides qa.config.json budgets for this flow.
+      budgets: meta.budgets || null,
       spec: file,
       specHash: sha12(text),
       script: null,
@@ -261,6 +275,7 @@ export function checkFlows(flows) {
     }
     if (f.restart && f.restart !== "before") problems.push(`${f.id}: restart: "${f.restart}" (the only value is "before")`);
     if (f.timeout && parseDuration(f.timeout) === null) problems.push(`${f.id}: timeout: "${f.timeout}" (use e.g. 90s, 15m, 1h)`);
+    for (const p of parseFlowBudgets(f.budgets).problems) problems.push(`${f.id}: ${p}`);
   }
   if (problems.length) throw new UsageError(`flow front matter:\n  ${problems.join("\n  ")}`);
   return flows;

@@ -7,9 +7,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { buildReport, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
+import { budgetText, evaluateBudgets } from "./budgets.mjs";
 
 export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [] }) {
-  const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
+  const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests, run.budgets));
   // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
   const unbuilt = (run.notBuilt ?? []).length;
   const checks = gateChecks(run, outFlows);
@@ -29,6 +30,7 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
     appFailed: !!appFailed,
     // Automatic checks (qa.config.json `checks`): one counter each, plus { mode, count, failed } per check.
     a11y: checks.a11y.count,
+    budgets: checks.budgets.count,
     checks,
   };
   const prev = run.previousRun ? readJson(path.join(runDir, "..", run.previousRun, "results.json")) : null;
@@ -53,19 +55,33 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
 /**
  * The automatic checks the gate counts. Each has a mode from qa.config.json `checks` ("warn": counted
  * and listed; "fail": a count above 0 fails the gate; "off": not run) and counts what it found.
- * New checks (e.g. budgets) add an entry here.
+ * A check whose items carry their own mode (budgets) also counts `failing`: the items that fail the gate.
  */
 export const GATE_CHECKS = [
   { key: "a11y", label: "a11y violation", mode: (run) => run.checks?.a11y ?? "off", count: (flows) => flows.reduce((n, f) => n + (f.a11y?.length ?? 0), 0) },
+  {
+    key: "budgets",
+    label: "budget breach",
+    // Per budget and per flow: "fail" when any budget checked runs in fail mode, "off" when none was checked.
+    mode: (run, flows) => {
+      const all = flows.flatMap((f) => f.budgets ?? []);
+      return all.some((b) => b.mode === "fail") ? "fail" : all.length ? "warn" : "off";
+    },
+    count: (flows) => breaches(flows).length,
+    failing: (flows) => breaches(flows).filter((b) => b.mode === "fail").length,
+  },
 ];
+const breaches = (flows) => flows.flatMap((f) => (f.budgets ?? []).filter((b) => b.breached));
 
-/** { a11y: { mode, count, failed } } for a run's flows. */
+/** { a11y: { mode, count, failed }, budgets: { mode, count, failing, failed } } for a run's flows. */
 export function gateChecks(run, flows) {
   return Object.fromEntries(
     GATE_CHECKS.map((ch) => {
-      const mode = ch.mode(run);
+      const mode = ch.mode(run, flows);
       const count = mode === "off" ? 0 : ch.count(flows);
-      return [ch.key, { mode, count, failed: mode === "fail" && count > 0 }];
+      if (!ch.failing) return [ch.key, { mode, count, failed: mode === "fail" && count > 0 }];
+      const failing = mode === "off" ? 0 : ch.failing(flows);
+      return [ch.key, { mode, count, failing, failed: failing > 0 }];
     }),
   );
 }
@@ -107,9 +123,15 @@ function aggregateA11y(flows) {
   return [...map.values()].sort((a, b) => IMPACT_ORDER.indexOf(b.impact) - IMPACT_ORDER.indexOf(a.impact) || b.count - a.count);
 }
 
+/** "LCP 3612 ms > 2500 ms (fail: fails the gate), worst at step 2 \"open help\"" */
+function budgetLine(f, b) {
+  const s = b.step != null ? f.steps.find((x) => x.index === b.step) : null;
+  return `${budgetText(b)} (${b.mode === "fail" ? "fail: fails the gate" : b.mode})${s ? `, worst at step ${s.index} "${s.name}"` : ""}`;
+}
+
 const a11yLine = (v) => `${v.id} (${v.impact}, ${v.nodes} element${v.nodes === 1 ? "" : "s"}): ${v.help}`;
 
-function shapeFlow(r, runDir, ignoreRequests) {
+function shapeFlow(r, runDir, ignoreRequests, runBudgets) {
   const keep = (q) => !ignoreRequests.some((p) => String(q.url).includes(p));
   const steps = [];
   for (const e of r.events) {
@@ -130,6 +152,8 @@ function shapeFlow(r, runDir, ignoreRequests) {
         console: e.console ?? [],
         failedRequests: (e.failedRequests ?? []).filter(keep),
         // axe-core violations new in this step (absent when the check didn't run for it).
+        // Web vitals of the step's page: { lcp (ms, null if nothing painted), cls }.
+        ...(e.vitals ? { vitals: e.vitals } : {}),
         ...(e.a11y ? { a11y: e.a11y } : {}),
         ...(e.a11yError ? { a11yError: e.a11yError } : {}),
         snaps: [],
@@ -159,6 +183,8 @@ function shapeFlow(r, runDir, ignoreRequests) {
     ms: r.ms,
     steps,
     a11y: flowA11y(steps),
+    // Each budget checked: { name, max, actual, mode, breached, step (where the max happened) }.
+    budgets: evaluateBudgets(r.budgets ?? runBudgets, steps),
     trace: traceRows(r.specSteps ?? [], steps, r.status),
     errorScreenshot: flowErrorShot,
     artifacts: r.artifacts,
@@ -277,6 +303,12 @@ function summaryMd(r) {
     L.push("", `## Accessibility (${a11yMode}${a11yMode === "fail" ? ": violations fail the gate" : ": listed, the gate ignores them"}; impact ${run.checks?.a11yImpact ?? "serious"} and up)`, "");
     for (const f of r.flows.filter((f) => f.steps.length)) L.push(`- ${f.id}: ${f.a11y.length ? `${f.a11y.length} violation${f.a11y.length === 1 ? "" : "s"}: ${f.a11y.map((v) => `${v.id} (${v.impact}, step ${v.step})`).join(", ")}` : "none"}`);
   }
+  const bm = gate.checks?.budgets;
+  if (bm && bm.mode !== "off") {
+    L.push("", "## Budgets (warn: listed, the gate ignores them; fail: a breach fails the gate)", "");
+    const lines = r.flows.flatMap((f) => f.budgets.filter((b) => b.breached).map((b) => `- ${f.id}: ${budgetLine(f, b)}`));
+    L.push(...(lines.length ? lines : ["- none breached"]));
+  }
   const traced = r.flows.filter((f) => f.trace?.length && f.status !== "skipped");
   if (traced.length) {
     L.push("", "## Spec steps", "", "Each numbered step of the flow spec beside the script step that did it.");
@@ -334,11 +366,18 @@ function reviewMd(r) {
       "",
       `Accessibility (axe-core, \`checks.a11y: ${am.mode}\`): ${am.count} violation${am.count === 1 ? "" : "s"} at impact ${r.run.checks?.a11yImpact ?? "serious"} and up, listed under the step that first showed them. ${am.mode === "fail" ? "They fail the gate." : "They don't fail the gate."} Judge each: a real barrier is a finding (category \`accessibility\`).`,
     );
+  const bc = r.gate.checks?.budgets;
+  if (bc && bc.mode !== "off")
+    L.push(
+      "",
+      `Budgets (console errors, failed requests, LCP, CLS): ${bc.count} breach${bc.count === 1 ? "" : "es"}${bc.failing ? `, ${bc.failing} in fail mode (they fail the gate)` : ""}, listed under the flow and at the step where the worst value happened. Judge each: a real slowdown, layout jump or error is a finding (category \`performance\`, \`console\` or \`network\`).`,
+    );
   for (const f of r.flows) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
     if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
     if (f.traceZip) L.push(`Playwright trace: \`${f.traceZip}\` (open it with \`npx playwright show-trace ${f.traceZip}\` from the run dir)`);
+    for (const b of (f.budgets ?? []).filter((b) => b.breached)) L.push(`- budget breached: ${budgetLine(f, b)}`);
     if (f.trace?.length && f.status !== "skipped") L.push("", ...traceTable(f));
     for (const s of f.steps) {
       const sp = typeof s.specStep === "number" ? f.trace?.find((t) => t.spec === s.specStep) : null;
@@ -355,6 +394,8 @@ function reviewMd(r) {
       if (errs.length) L.push(`- console errors (${errs.length}): ${errs.slice(0, 5).map((m) => `\`${m.text.slice(0, 160).replace(/`/g, "'")}\``).join("; ")}`);
       if (s.failedRequests.length) L.push(`- failed requests (${s.failedRequests.length}): ${s.failedRequests.slice(0, 5).map((q) => `${q.method} ${q.url.replace(/\?.*$/, "")} → ${q.status || q.error}`).join("; ")}`);
       for (const n of s.notes) L.push(`- note: ${n}`);
+      if (s.vitals) L.push(`- vitals: LCP ${s.vitals.lcp ?? "–"} ms · CLS ${s.vitals.cls}`);
+      for (const b of (f.budgets ?? []).filter((b) => b.breached && b.step === s.index)) L.push(`- budget breached, worst here: ${budgetText(b)} (${b.mode})`);
       if (s.a11y?.length) {
         L.push(`- accessibility (${s.a11y.length}, new in this step; judge them, category \`accessibility\`):`);
         for (const v of s.a11y) L.push(`  - ${a11yLine(v)} · ${v.targets.map((t) => `\`${t.replace(/`/g, "'")}\``).join(", ")} · ${v.helpUrl}`);

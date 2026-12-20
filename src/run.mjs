@@ -7,6 +7,7 @@ import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
 import { afterBlocker, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
+import { resolveBudgets } from "./budgets.mjs";
 import { gateCounts, notBuiltLine, reuseSwitches, timingLine } from "./report.mjs";
 import { clearFlowPid, clearRunFiles, flowLine, killTree, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeFlowPid } from "./live.mjs";
 import { scrubDir, scrubText, scrubZip } from "./scrub.mjs";
@@ -114,6 +115,8 @@ export async function cmdRun(argv) {
     flags: { only: args.only ?? null, tag: args.tag ?? null, headed, failFast: !!args["fail-fast"], strict: !!args.strict },
     // Automatic checks after every step (qa.config.json `checks`) and how they count toward the gate.
     checks: config.checks,
+    // Page budgets from qa.config.json (a flow's front matter can override them; see flow.budgets).
+    budgets: config.budgets,
     trace: config.browser.trace === "off" ? "off" : "on-failure",
     // The scripts and flow specs this run used (sha256, 12 hex), checked again when it ends.
     scripts: hashFlows(wanted, qaDir),
@@ -351,6 +354,8 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, se
     events,
     artifacts,
     traceZip,
+    // qa.config.json budgets with the flow's front matter `budgets:` on top.
+    budgets: resolveBudgets(config.budgets, flow.budgets),
     harness: { exitCode: code, signal: signal ?? null, log: `logs/${flow.id}.log` },
   };
 }

@@ -23,6 +23,24 @@
     "a11y": "warn",
     "a11yImpact": "serious"
   },
+  "budgets": {
+    "consoleErrors": {
+      "max": 0,
+      "mode": "warn"
+    },
+    "failedRequests": {
+      "max": 0,
+      "mode": "warn"
+    },
+    "lcpMs": {
+      "max": 2500,
+      "mode": "warn"
+    },
+    "cls": {
+      "max": 0.1,
+      "mode": "warn"
+    }
+  },
   "maskSelectors": [],
   "ignoreRequests": [
     "/favicon.ico"
