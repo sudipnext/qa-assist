@@ -27,5 +27,11 @@
   "load": {
     "vus": 5,
     "duration": "1m"
+  },
+  "knowledge": {
+    "recallLines": 150,
+    "recallLessons": 30,
+    "archiveAfterRuns": 10,
+    "lessonsMaxLines": 80
   }
 }

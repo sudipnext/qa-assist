@@ -138,6 +138,11 @@ export function bugsDir(qaDir) {
   return path.join(qaDir, "knowledge", "bugs");
 }
 
+/** Fixed bugs moved out of the ledger by `qa-assist knowledge --check --apply`. */
+export function archiveDir(qaDir) {
+  return path.join(qaDir, "knowledge", "archive");
+}
+
 export function loadBugs(qaDir) {
   const dir = bugsDir(qaDir);
   const bugs = new Map();
@@ -216,6 +221,15 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
     return { index, fingerprint: id };
   });
 
+  // A bug `knowledge --check --apply` archived comes back (as regressed) when it's found again.
+  for (const id of byId.keys()) {
+    if (bugs.has(id)) continue;
+    const archived = path.join(archiveDir(qaDir), `${id}.md`);
+    if (!existsSync(archived)) continue;
+    const { meta, body } = parseBug(readFileSync(archived, "utf8"));
+    bugs.set(id, { id, file: path.join(dir, `${id}.md`), meta: { ...meta, id }, body, text: null, archived });
+  }
+
   for (const hit of byId.values()) {
     const f = hit.finding;
     remember(hit.id);
@@ -289,6 +303,7 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
     if (!bug.touched && !(bug.id in before)) continue;
     const text = formatBug(bug.meta, bug.body);
     if (text !== bug.text) writeFileSync(bug.file, text);
+    if (bug.archived && existsSync(bug.archived)) unlinkSync(bug.archived);
   }
   for (const id of removed) delete before[id];
 
