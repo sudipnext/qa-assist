@@ -117,7 +117,7 @@ export function decisionsLine(ruled, decisions) {
 }
 
 const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
-const decisionRef = (d) => `${d.meta.kind}${d.meta.expires ? ` until ${d.meta.expires}` : ""}: ${d.meta.reason ?? ""} \`${d.rel}\``;
+const decisionRef = (d) => `${d.meta.kind === "accept-until" ? "accepted" : d.meta.kind}${d.meta.expires ? ` until ${d.meta.expires}` : ""}: ${d.meta.reason ?? ""} \`${d.rel}\``;
 
 /** "Decisions to review" lines: expired decisions and ones qa-assist can't read. */
 export function reviewLines(decisions) {
@@ -235,6 +235,7 @@ export function cmdDecide(argv) {
   if (args.flows?.length) match.flows = args.flows;
   const { error } = checkDecision({ kind: args.kind, match, expires: args.expires });
   if (error) throw new UsageError(error);
+  if (args.expires && args.expires < today()) console.log(c.yellow(`note: --expires ${args.expires} is already past: the decision is recorded but won't match (it's listed to review)`));
 
   const dir = decisionsDir(qaDir);
   mkdirSync(dir, { recursive: true });
