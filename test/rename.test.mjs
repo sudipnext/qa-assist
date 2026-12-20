@@ -148,3 +148,18 @@ test("files written under the old name still parse: flow script header, report m
   const next = withBlock(md, "<!-- qagaze:decisions -->\nnew\n<!-- /qagaze:decisions -->", "decisions");
   assert.equal(next, "# QA\n\n<!-- qagaze:decisions -->\nnew\n<!-- /qagaze:decisions -->\n\nFull report: x\n");
 });
+
+test("install-skill installs skills/qagaze and replaces our old qa-assist skill, not someone else's", () => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-skill-"));
+  const [claude, agents] = [path.join(repo, ".claude", "skills"), path.join(repo, ".agents", "skills")];
+  mkdirSync(path.join(claude, "qa-assist"), { recursive: true });
+  writeFileSync(path.join(claude, "qa-assist", "SKILL.md"), "---\nname: qa-assist\ndescription: old\n---\n");
+  mkdirSync(path.join(agents, "qa-assist"), { recursive: true });
+  writeFileSync(path.join(agents, "qa-assist", "SKILL.md"), "---\nname: someone-elses-skill\n---\n");
+  const r = run(repo, ["install-skill", "--project"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  for (const dir of [claude, agents]) assert.match(readFileSync(path.join(dir, "qagaze", "SKILL.md"), "utf8"), /^name: qagaze$/m);
+  assert.ok(!existsSync(path.join(claude, "qa-assist")), "our old skill is gone");
+  assert.ok(existsSync(path.join(agents, "qa-assist", "SKILL.md")), "a different skill in a qa-assist folder stays");
+  assert.match(r.stdout, /removed .*\.claude\/skills\/qa-assist \(the skill's old name\)/);
+});

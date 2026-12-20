@@ -24,6 +24,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "keywords": [
+    "qagaze",
     "qa",
     "playwright",
     "browser-testing",

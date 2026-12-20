@@ -1,6 +1,6 @@
-# Guide: QA in any repo with qa-assist
+# Guide: QA in any repo with QAGaze
 
-This walks through setting up qa-assist in a repo and writing flows, then running QA, reading the report
+This walks through setting up QAGaze in a repo and writing flows, then running QA, reading the report
 and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…); it does the typing.
 
 ---
@@ -8,23 +8,23 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 ## 1. Once per machine
 
 1. **Node 20+** (`node -v`) and git.
-2. **qa-assist itself**, with no global npm install:
+2. **QAGaze itself**, with no global npm install:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/sudipnext/qa-assist/main/install.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/sudipnext/qagaze/main/install.sh | sh
    ```
 
-   This clones the tool to `~/.qa-assist`, installs its one dependency there (Playwright, pinned in
-   `package.json`) and links a `qa-assist` command into `~/.local/bin`. That command runs with Node ≥ 20, finding nvm installs too, or with Bun. It also installs the agent skill
+   This clones the tool to `~/.qagaze`, installs its one dependency there (Playwright, pinned in
+   `package.json`) and links a `qagaze` command into `~/.local/bin`. That command runs with Node ≥ 20, finding nvm installs too, or with Bun. It also installs the agent skill
    into `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills` and `~/.agents/skills`, which teaches the
    agents what "start QA" means. Restart your agent afterwards so it picks the skill
-   up. Check with `qa-assist --help`.
+   up. Check with `qagaze --help`.
 3. **A browser.** `install.sh` installs Playwright's Chromium unless it, or a system Chrome/Chromium,
-   is already there. qa-assist uses, in order: `browser.executablePath` in `qa.config.json`, Playwright's
+   is already there. QAGaze uses, in order: `browser.executablePath` in `qa.config.json`, Playwright's
    Chromium, then a system Chrome/Chromium (`google-chrome`, `chromium`, …). No browser at all? Run
-   `npx playwright install chromium`. `qa-assist doctor` prints the browser it will use.
+   `npx playwright install chromium`. `qagaze doctor` prints the browser it will use.
 
-   Prefer npx? Every `qa-assist …` command below also works as `npx -y github:sudipnext/qa-assist …`.
+   Prefer npx? Every `qagaze …` command below also works as `npx -y github:sudipnext/qagaze …`.
 
 ---
 
@@ -37,15 +37,15 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 
    The agent works out what it can from the repo and asks you **once**. Before its first reply it:
 
-   - runs `qa-assist init --link-agents`, which creates `qa-assist/` (`qa.config.json`: how to reach
+   - runs `qagaze init --link-agents`, which creates `qagaze/` (`qa.config.json`: how to reach
      your app; `flows/`: what to test; `scripts/`: Playwright flow scripts, written later; `fixtures/`; `reports/` and
      `.env.qa`, both gitignored) and adds a one-line pointer to it in your `AGENTS.md` / `CLAUDE.md`;
-   - finds **where to test**: an app already running on your machine (`qa-assist discover`, read-only,
+   - finds **where to test**: an app already running on your machine (`qagaze discover`, read-only,
      lists local ports that answer HTTP with their page title), else the start command your repo
-     documents (a docker compose service, a dev script, a Makefile target), which `qa-assist run` then
+     documents (a docker compose service, a dev script, a Makefile target), which `qagaze run` then
      uses. A deployed URL only if you name one;
    - drafts a short set of flows (section 3), unless you already have some;
-   - once `qa-assist doctor` says ready, runs `qa-assist crawl` (section 4, *Crawl every page*): every
+   - once `qagaze doctor` says ready, runs `qagaze crawl` (section 4, *Crawl every page*): every
      page it can reach, signed out, with no scripts needed.
 
    Then it sends **one** message with what it set up, the crawl's top findings (broken links, page
@@ -63,22 +63,22 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 3. **You** create the test env file. The agent tells you which variable names the tests need (it finds
    them in your `.env.example` or config code) and never reads the values:
 
-   > Create `qa-assist/.env.qa` and copy into it the variables the tests need from your existing env file,
+   > Create `qagaze/.env.qa` and copy into it the variables the tests need from your existing env file,
    > keeping the names your app already uses.
 
    Use a **test** account and test keys only, never production credentials. The file is gitignored.
-4. The agent runs `qa-assist doctor` until it prints **ready**, fixing what it can itself.
-5. Commit `qa-assist/`: flows, scripts, config, `lib/`, `AGENTS.md`, `knowledge/`. Your team now
+4. The agent runs `qagaze doctor` until it prints **ready**, fixing what it can itself.
+5. Commit `qagaze/`: flows, scripts, config, `lib/`, `AGENTS.md`, `knowledge/`. Your team now
    shares the same QA setup (and what it has learned, section 7), and anyone with the skill can run it.
 
 <details><summary>Doing it by hand instead</summary>
 
 ```bash
-qa-assist init --link-agents
-qa-assist discover                      # optional: which local ports answer HTTP
-$EDITOR qa-assist/qa.config.json        # baseUrl, app.start, app.healthPath
-$EDITOR qa-assist/.env.qa               # the variables the tests need, copied from your app's env
-qa-assist doctor
+qagaze init --link-agents
+qagaze discover                      # optional: which local ports answer HTTP
+$EDITOR qagaze/qa.config.json        # baseUrl, app.start, app.healthPath
+$EDITOR qagaze/.env.qa               # the variables the tests need, copied from your app's env
+qagaze doctor
 ```
 
 `qa.config.json` fields:
@@ -100,7 +100,7 @@ qa-assist doctor
 | `checks.a11y` | `"warn"` | axe-core after every step: `warn`, `fail` (violations fail the gate) or `off` (section 4) |
 | `checks.a11yImpact` | `"serious"` | the lowest impact that counts: `minor`, `moderate`, `serious`, `critical` |
 | `budgets` | `{ "lcpMs": { "max": 2500, "mode": "warn" } }` | page budgets: `consoleErrors`, `failedRequests`, `lcpMs`, `cls` (section 4) |
-| `crawl` | `{ "start": "/", "depth": 3, "maxPages": 50 }` | defaults for `qa-assist crawl`; also `include` / `exclude` (regex strings) |
+| `crawl` | `{ "start": "/", "depth": 3, "maxPages": 50 }` | defaults for `qagaze crawl`; also `include` / `exclude` (regex strings) |
 | `knowledge` | `{ "recallLines": 150 }` | limits for the knowledge store (section 7) |
 
 </details>
@@ -109,14 +109,14 @@ qa-assist doctor
 
 ## 3. Writing flows
 
-A flow is one Markdown file in `qa-assist/flows/`, describing **one whole user journey**, start to
+A flow is one Markdown file in `qagaze/flows/`, describing **one whole user journey**, start to
 finish, in plain language. You own these files. The agent turns each into
-`qa-assist/scripts/<id>.flow.mjs` (a Playwright script on `qa-assist/lib/qa.mjs`) and keeps the script
+`qagaze/scripts/<id>.flow.mjs` (a Playwright script on `qagaze/lib/qa.mjs`) and keeps the script
 in sync whenever you edit the flow.
 
 There are two ways to get one:
 
-- **Write it yourself:** `qa-assist new checkout` creates `flows/checkout.md`
+- **Write it yourself:** `qagaze new checkout` creates `flows/checkout.md`
   from the template.
 - **Describe it in chat:**
 
@@ -177,7 +177,7 @@ requires: [STRIPE_TEST_CARD]       # .env.qa names it needs; without them the fl
   I added, newest first"* beats *"the list looks right"*. Vague expectations give vague verdicts.
 - **Name data by env variable**, never paste secrets: `sign in with TEST_EMAIL / TEST_PASSWORD`. Use the
   names from your app's env, and list them in `requires`.
-- **Files to upload** go in `qa-assist/fixtures/`: `upload fixtures/invoice.pdf`.
+- **Files to upload** go in `qagaze/fixtures/`: `upload fixtures/invoice.pdf`.
 - **Use tags** for subsets: `smoke` (fast, every time), `core` (main journeys), `slow` or `paid` (expensive
   ones you run before a release).
 - **Negative cases are flows too:** *"Wrong password shows 'Wrong email or password' and stays on
@@ -195,7 +195,7 @@ explicitly in the front matter:
 | `restart` | `restart: before` | restarts the app first with `app.restart`, or `app.stop` then `app.start`, and waits for `app.healthPath`; the summary records `restarted app before <id> (Ns)`. Use it to prove that what the journey saved survives a restart |
 | `timeout` | `timeout: 25m` | this flow's time limit, in the same format as `flowTimeout` (which it overrides) |
 
-`qa-assist flows` lists the flows in run order with these keys. `run --only <id>` runs just that flow,
+`qagaze flows` lists the flows in run order with these keys. `run --only <id>` runs just that flow,
 even if it's `after` another one; name the earlier flows too to run the whole chain.
 
 ### A good first set for most apps
@@ -215,16 +215,16 @@ Say any of these to your agent in the repo:
 
 | Say | What runs |
 |---|---|
-| "Start QA" / "QA this branch" | every flow (in a repo without `qa-assist/`, "Start QA" begins with setup) |
+| "Start QA" / "QA this branch" | every flow (in a repo without `qagaze/`, "Start QA" begins with setup) |
 | "QA only checkout" / "QA the payments flows" | `--only checkout` / `--tag payments` |
 | "Quick smoke test" | `--tag smoke` |
 | "QA it and let me watch" | `--headed` for this run: you see the browser |
 | "QA it without the window" | `--headless` for this run |
-| "Crawl" / "check every page" | `qa-assist crawl`: every page reachable from `/`, no scripts |
+| "Crawl" / "check every page" | `qagaze crawl`: every page reachable from `/`, no scripts |
 
 Headed or headless by default comes from `browser.headed` in `qa.config.json` (asked once at setup).
 `QA_HEADED=1` / `QA_HEADED=0` in your shell or `.env.qa` overrides it too. On Linux a headed browser needs
-your desktop's display: `qa-assist doctor` warns if `DISPLAY` isn't set; on GNOME/Wayland it also finds
+your desktop's display: `qagaze doctor` warns if `DISPLAY` isn't set; on GNOME/Wayland it also finds
 `/run/user/<uid>/.mutter-Xwaylandauth.*` and uses it as `XAUTHORITY` when that's unset.
 
 Building the scripts and running QA are **two separate phases**, and you start each with your own
@@ -243,10 +243,10 @@ its results can't be "fixed" mid-run.
 
 **Build scripts** (when you ask: new flows, a changed flow, a script that broke):
 
-1. `qa-assist flows` finds flows with no script, whose flow changed since the script was written
+1. `qagaze flows` finds flows with no script, whose flow changed since the script was written
    (`stale`), or whose script no longer follows the flow's numbered steps (`drift`). The agent writes or
    refreshes those scripts (see *Scripts follow your flow* below).
-2. It runs each new script on its own (`qa-assist run --only <id> --fail-fast`), watching it live (see
+2. It runs each new script on its own (`qagaze run --only <id> --fail-fast`), watching it live (see
    *Watching a run* below). When the script is wrong (a selector, timing, a missed choice) it looks at
    the screenshot, the flow's Playwright trace and the app's source, fixes the script, stamps it and
    reruns that flow, up to 5 times.
@@ -255,18 +255,18 @@ its results can't be "fixed" mid-run.
    every step of the flow to the real page and element (with a step → element map in the script's
    header), so runs confirm a script instead of discovering selectors. Once a run has made the costly
    thing (a generated deck, an upload), it fixes the later steps against it with a build switch,
-   `qa-assist run --only <id> --env QA_REUSE_DECK=<id>`: the steps that create it are skipped and the
+   `qagaze run --only <id> --env QA_REUSE_DECK=<id>`: the steps that create it are skipped and the
    script opens the existing one. Such a run is labelled "build run (reused state)" and never counts as
    a QA result. At most 3 runs per paid flow recreate the costly state, the final recorded run included;
    that final run is the whole flow from the start, without the switch.
 
 **Running QA** (the scripts are frozen):
 
-1. `qa-assist run` goes ahead with the flows whose script is built (`ok` in `qa-assist flows`) and skips
+1. `qagaze run` goes ahead with the flows whose script is built (`ok` in `qagaze flows`) and skips
    the rest: no script, unstamped, `drift` or no spec as `not built`, `stale` as `spec changed,
    rebuild`. Skipped flows don't fail the run (exit 0 unless a check really failed); in CI, `--strict`
    makes them fail the gate.
-2. `qa-assist run` starts the app if needed and runs every script once in Chromium with Playwright
+2. `qagaze run` starts the app if needed and runs every script once in Chromium with Playwright
    (headless unless you chose headed), which takes seconds per flow. A failing flow doesn't stop the
    others. It records a screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
    step as it ends, and ends with the wall-clock time per flow and in total. No `--fail-fast`, no script
@@ -291,14 +291,14 @@ its results can't be "fixed" mid-run.
 
 ### Scripts follow your flow
 
-A green run proves nothing if the script didn't do what your flow describes, so qa-assist checks that
+A green run proves nothing if the script didn't do what your flow describes, so QAGaze checks that
 it does:
 
 - **Step traceability.** Every numbered step under `## Steps` is exactly one `step()` in the script,
   titled with the same number (`3. …`), in the same order. Sub-checks go inside it. Helper steps your
   flow doesn't describe (signing in first, putting a setting back) start with `setup:` or `0.`.
-  `qa-assist stamp <id>` refuses a script whose steps are missing, duplicated, out of order or not in
-  the flow, and lists them. A stamped script edited later shows as `drift` in `qa-assist flows`.
+  `qagaze stamp <id>` refuses a script whose steps are missing, duplicated, out of order or not in
+  the flow, and lists them. A stamped script edited later shows as `drift` in `qagaze flows`.
 - **Intent before code.** Before writing a script, the agent restates each step as the user action,
   where it happens (page and element) and the visible result that proves it worked, taken from *What
   good looks like* and *Watch for*. The script drives the UI the way the flow says: no API shortcut,
@@ -309,7 +309,7 @@ it does:
   `note()` the agent checks; lines that can't be automated are listed in the script's header comment.
 - **Intent review.** `summary.md` and `review.md` list each numbered step beside the script step that
   did it, its result and screenshot. After a pass the agent records, per step, `matches_spec: yes/no`
-  with a one-line reason; `qa-assist report` refuses a Pass when any step is `no`, or when a passed
+  with a one-line reason; `qagaze report` refuses a Pass when any step is `no`, or when a passed
   flow's steps weren't reviewed.
 
 ### Watching a run
@@ -322,33 +322,33 @@ A run reports each step as it happens, so a wrong script can be stopped and fixe
   Secrets are redacted there like everywhere else in the run dir.
 - Each step's screenshot is written the moment the step ends: `screens/<flow>/NN-<step>.jpg`, or
   `NN-<step>-FAILED.jpg` (the viewport, as a JPEG, to keep it fast; `screenshot: "full"` for the whole page).
-- `qa-assist watch latest` prints `live.md` (exit 0 finished, 1 still running); `--follow` keeps printing
+- `qagaze watch latest` prints `live.md` (exit 0 finished, 1 still running); `--follow` keeps printing
   each step with its screenshot path until the run ends.
-- `qa-assist stop latest` stops the running flow and its browser. The flow is recorded as **stopped**,
+- `qagaze stop latest` stops the running flow and its browser. The flow is recorded as **stopped**,
   not failed; flows that come `after` it are skipped, and the rest of the run carries on (`--all` skips
   them too). A stopped run's gate is `stopped`, and its report can't be judged a pass.
 - `run --fail-fast` ends a flow at its first failed step, even a `soft` one.
 
 How the agent uses it while building a script (never during a QA run): it runs the flow in the
-background with `qa-assist run --only <id> --fail-fast`, follows it with `qa-assist watch latest --follow`,
+background with `qagaze run --only <id> --fail-fast`, follows it with `qagaze watch latest --follow`,
 and looks at each new step screenshot as it appears, comparing it with what the step expects. When a
 step goes wrong because of the script (wrong element, wrong page, a required choice not made, waiting
-on the wrong thing), it runs `qa-assist stop latest`, fixes the script, stamps it and reruns that flow.
+on the wrong thing), it runs `qagaze stop latest`, fixes the script, stamps it and reruns that flow.
 Once the script behaves, it runs that flow once more without `--fail-fast` to confirm it. Flows that
 spend money on a paid provider get watched closely, so a broken script doesn't spend credits on later
 steps.
 
 ### Crawl every page
 
-`qa-assist crawl` needs no flows or scripts. It starts the app like `run` does, opens the start page and
+`qagaze crawl` needs no flows or scripts. It starts the app like `run` does, opens the start page and
 follows every same-origin `<a href>` link, breadth-first, signed out (it never logs in). Each page is
 one step with a screenshot and the usual evidence, and the accessibility checks and budgets below run
 on it too.
 
 ```bash
-qa-assist crawl                                   # from /, depth 3, at most 50 pages
-qa-assist crawl --start /docs --depth 2 --max-pages 20
-qa-assist crawl --exclude 'logout' --exclude '^/admin'
+qagaze crawl                                   # from /, depth 3, at most 50 pages
+qagaze crawl --start /docs --depth 2 --max-pages 20
+qagaze crawl --exclude 'logout' --exclude '^/admin'
 ```
 
 - `--include` / `--exclude` are regexes, repeatable, matched case-insensitively against path + query.
@@ -367,7 +367,7 @@ only when you ask.
 
 ### Accessibility checks and page budgets
 
-After every step (crawl pages included), qa-assist runs **axe-core** on the page and records the
+After every step (crawl pages included), QAGaze runs **axe-core** on the page and records the
 violations at or above `checks.a11yImpact` (default `serious`), each under the step that first showed
 it. It also records **page budgets**:
 
@@ -409,7 +409,7 @@ category `accessibility`, a slow or shifting page one with category `performance
 
 ## 5. Reading the report
 
-Open `qa-assist/reports/latest/report.html`.
+Open `qagaze/reports/latest/report.html`.
 
 - **Verdict** (top right) is the agent's call: Pass · Pass with issues · Fail · Inconclusive (failures were
   only test bugs or environment).
@@ -442,86 +442,92 @@ finding stops coming back.
 - **How long does a run take?** `run`, `summary.md` and `report.html` show the wall-clock time per flow
   and in total (`results.json` → `run.timing`).
 - **The agent learns things** about your app (slow pages, a tour popup to dismiss) and writes them in
-  `qa-assist/knowledge/` (section 7). Commit it too, and review it in PRs like code.
-- **New qa-assist version:** `qa-assist upgrade` updates the tool, then `qa-assist update` in a repo
+  `qagaze/knowledge/` (section 7). Commit it too, and review it in PRs like code.
+- **New QAGaze version:** `qagaze upgrade` updates the tool, then `qagaze update` in a repo
   refreshes its `lib/qa.mjs` and `AGENTS.md`. Your flows and scripts are left alone.
-- **Coming from qa-assist 0.5 (k6)?** Run `qa-assist update`: it installs `lib/qa.mjs` and removes the
+- **Formerly qa-assist?** QAGaze is the same tool under a new name. In each repo, run
+  `npx -y github:sudipnext/qagaze update` (or rerun the install script from step 2, then
+  `qagaze update`): it renames `qa-assist/` to `qagaze/` (with `git mv` when it's tracked; commit the
+  move) and repoints your `AGENTS.md` / `CLAUDE.md` and the `cli` in `qa.config.json`. Then
+  `qagaze install-skill` swaps the agent skill. `.env.qa`, `qa.config.json` and the `QA_*` variables
+  stay as they are. The old `qa-assist` command works in 0.6 with a notice and is removed in 0.7.
+- **Coming from QAGaze 0.5 (k6)?** Run `qagaze update`: it installs `lib/qa.mjs` and removes the
   k6 runtime `lib/qa.js`; it also adds the `knowledge/` files and moves `NOTES.md` to
-  `knowledge/lessons.md`. Old k6 scripts (`scripts/<id>.k6.js`) show as `legacy-k6` in `qa-assist
+  `knowledge/lessons.md`. Old k6 scripts (`scripts/<id>.k6.js`) show as `legacy-k6` in `qagaze
   flows`, and QA runs skip them as `k6 script, rebuild for Playwright`. Say "build scripts" and the agent
   rewrites them as `scripts/<id>.flow.mjs` (mostly mechanical: the same steps and locators), stamps them
   and deletes the `.k6.js` files. Load mode (`run --load`) is gone.
 - **Why did a flow fail?** A failed flow keeps a Playwright trace in the run dir, `traces/<flow>.zip`:
   `npx playwright show-trace <run>/traces/<flow>.zip` replays it action by action, with the DOM,
   network and console at each one.
-- **CI:** `qa-assist run` exits `0` or `1` from the scripted checks alone, so CI
+- **CI:** `qagaze run` exits `0` or `1` from the scripted checks alone, so CI
   can gate on it. Judging needs an agent, so do it locally or in an agent CI job.
 
 ---
 
 ## 7. The knowledge store
 
-`qa-assist/knowledge/` is what QA has learned about your app, committed with the repo. The agent writes
-most of it and you review it in PRs; qa-assist owns the bug files' front matter.
+`qagaze/knowledge/` is what QA has learned about your app, committed with the repo. The agent writes
+most of it and you review it in PRs; QAGaze owns the bug files' front matter.
 
 | Path | What |
 |---|---|
-| `bugs/<fingerprint>.md` | the **bug ledger**: one file per bug. qa-assist writes the front matter (status, severity, category, flows, first and last seen, times seen, fixed in) and the `## Evidence` list; the agent fills `## Repro` and `## Root cause` for new bugs, and qa-assist never overwrites them |
-| `decisions/<slug>.md` | **decisions**: your rulings on findings, written by `qa-assist decide` |
+| `bugs/<fingerprint>.md` | the **bug ledger**: one file per bug. QAGaze writes the front matter (status, severity, category, flows, first and last seen, times seen, fixed in) and the `## Evidence` list; the agent fills `## Repro` and `## Root cause` for new bugs, and QAGaze never overwrites them |
+| `decisions/<slug>.md` | **decisions**: your rulings on findings, written by `qagaze decide` |
 | `flows/<id>.md` | the agent's notes for one flow (selectors, waits, quirks); front matter `routes:` and `files:` tie it to the app |
 | `lessons.md` | lessons that hold for every flow; a lesson seen in a second flow moves here |
 | `app.md` | the app map: routes and features, and the flows that cover them |
 | `archive/` | fixed bugs moved out of `bugs/` by `knowledge --check --apply` |
 
-**The bug ledger.** Every `qa-assist report` files the run's findings (not test bugs or environment
+**The bug ledger.** Every `qagaze report` files the run's findings (not test bugs or environment
 problems). A finding's fingerprint is its flow, category and title (for a failed check: the step and its
 error), so the same bug in a later run is **recurring**, one that comes back after it was fixed (or
 archived) is **regressed**, and an open bug whose flow passed without it is **fixed**. The report prints
 `bug ledger: 2 new · 1 recurring · 0 regressed · 1 fixed since last run`. Reporting the same run again
 doesn't count it twice. Runs that aren't frozen (a build run with a reuse switch, scripts changed during
-the run) don't touch the ledger. `qa-assist bugs [--status open,regressed]` lists it; a bug's status is
+the run) don't touch the ledger. `qagaze bugs [--status open,regressed]` lists it; a bug's status is
 `open`, `regressed`, `fixed`, `flaky` or `wontfix`.
 
 **Decisions.** When you say a finding is intended or not worth fixing, the agent records it at once:
 
 ```bash
-qa-assist decide latest:F2 --kind intended --reason "The avatar is optional"
-qa-assist decide 826cc1b85e54 --kind accept-until --expires 2027-03-01 --reason "Fix planned in Q1"
-qa-assist decide --url 'analytics\.example' --kind ignore --reason "Blocked by ad blockers"
+qagaze decide latest:F2 --kind intended --reason "The avatar is optional"
+qagaze decide 826cc1b85e54 --kind accept-until --expires 2027-03-01 --reason "Fix planned in Q1"
+qagaze decide --url 'analytics\.example' --kind ignore --reason "Blocked by ad blockers"
 ```
 
 `intended` and `ignore` set the bug to `wontfix`; `accept-until` stops matching after `--expires`. From
-then on `qa-assist report` moves matching findings to *Accepted by decisions*: they don't count toward
+then on `qagaze report` moves matching findings to *Accepted by decisions*: they don't count toward
 the findings or the verdict. A failed scripted check is never suppressed and the gate never changes;
-the decision is shown next to it. `qa-assist decisions` lists them; expired ones show under *Decisions
+the decision is shown next to it. `qagaze decisions` lists them; expired ones show under *Decisions
 to review*.
 
 **Recall.** The agent never reads `knowledge/` whole. Before building or judging a flow it runs
-`qa-assist recall <flow>` (or `--route /settings`, `--files src/api/cart.ts`, or `--changed` for "QA
+`qagaze recall <flow>` (or `--route /settings`, `--files src/api/cart.ts`, or `--changed` for "QA
 this branch": the flows tied to the files changed since `main`). That prints one short brief, at most
 `knowledge.recallLines` (150) lines: open and regressed bugs, decisions that apply, the flow notes, the
 flow's last 3 results and the top of `lessons.md`. Flows are matched by their notes' `routes:` / `files:`
 first, then by the routes and paths their spec and script mention.
 
-**Keeping it small.** After every "build scripts" the agent runs `qa-assist knowledge --check`: bugs
+**Keeping it small.** After every "build scripts" the agent runs `qagaze knowledge --check`: bugs
 fixed more than `archiveAfterRuns` (10) runs ago, expired decisions, notes naming files that are gone,
 notes for flows that no longer exist, `lessons.md` over `lessonsMaxLines` (80) lines. `--apply` moves
-the old fixed bugs to `archive/`; the agent fixes the rest by hand. `qa-assist knowledge` prints counts.
+the old fixed bugs to `archive/`; the agent fixes the rest by hand. `qagaze knowledge` prints counts.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | `run` exits 3, "app did not become healthy" | read `app-start.log` in the run dir; check `app.start`, `app.healthPath`, `startTimeoutSec` |
-| a flow is **skipped** | its `requires` names aren't set in `.env.qa`; `qa-assist doctor` lists what's missing |
+| a flow is **skipped** | its `requires` names aren't set in `.env.qa`; `qagaze doctor` lists what's missing |
 | "no Chromium found" | `npx playwright install chromium`, or install Chrome/Chromium, or set `browser.executablePath` in `qa.config.json` |
-| `doctor`: "Playwright doesn't resolve" | the tool's dependencies aren't installed: run the `npm install --omit=dev --prefix …` command it prints (or `qa-assist upgrade`) |
-| a flow is `legacy-k6` | a k6 script from qa-assist < 0.6; say "build scripts" to rewrite it for Playwright |
-| a script is `stale` | the flow changed; ask the agent to refresh it (or `qa-assist stamp <id>` if the script is still right) |
+| `doctor`: "Playwright doesn't resolve" | the tool's dependencies aren't installed: run the `npm install --omit=dev --prefix …` command it prints (or `qagaze upgrade`) |
+| a flow is `legacy-k6` | a k6 script from QAGaze < 0.6; say "build scripts" to rewrite it for Playwright |
+| a script is `stale` | the flow changed; ask the agent to refresh it (or `qagaze stamp <id>` if the script is still right) |
 | the report ends with "Not built: …" | those flows have no built script (new, `stale`, `drift`, unstamped), so the QA run skipped them. Say "build scripts" to build them. In CI, `run --strict` fails the gate on them instead. `--only <one id>` runs a single flow whatever its state |
 | the report warns "scripts changed during the run" | a script or flow file changed while it ran, so the results may not come from the saved scripts; run QA again |
-| a script is `drift`, or `stamp` refuses | the script's steps don't match the flow's numbered steps; `qa-assist flows` lists why. One `step("N. …")` per numbered step, in order; helper steps start with `setup:` or `0.` |
+| a script is `drift`, or `stamp` refuses | the script's steps don't match the flow's numbered steps; `qagaze flows` lists why. One `step("N. …")` per numbered step, in order; helper steps start with `setup:` or `0.` |
 | a finding comes back as **new** every run | its title changes between runs; the ledger matches by flow, category and title. Ask the agent to keep the title the same |
 | `crawl` misses pages | they're behind a sign-in (crawl is signed out), past `--depth` / `--max-pages`, or excluded: `results.json` → `crawl.skipped` says which |
 | a secret shows in a screenshot | add its field to `maskSelectors`, or put `data-qa-mask` on the element in your app |
-| headed run fails with "Missing X server or $DISPLAY" | set `DISPLAY` (e.g. `:0`) in your shell or `.env.qa`; on GNOME/Wayland also `XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*` (qa-assist finds it when unset). Or set `browser.headed: false` |
+| headed run fails with "Missing X server or $DISPLAY" | set `DISPLAY` (e.g. `:0`) in your shell or `.env.qa`; on GNOME/Wayland also `XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*` (QAGaze finds it when unset). Or set `browser.headed: false` |

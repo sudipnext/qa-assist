@@ -2,6 +2,35 @@
 
 ## 0.6.0
 
+### Renamed to QAGaze
+
+qa-assist is now **QAGaze** (said "Q-A gaze"), with the tagline *Nothing ships unseen.* The name says
+what the tool does: an agent that looks at every screen before it ships.
+
+What changed:
+
+- The package and command are `qagaze`; the GitHub repo is `sudipnext/qagaze` (the old URL redirects).
+  `install.sh` clones to `~/.qagaze` (an existing `~/.qa-assist` clone is updated where it is), links
+  `qagaze` into `~/.local/bin` and removes its own old `qa-assist` link.
+- The folder in your repo is `qagaze/` instead of `qa-assist/`. `qagaze update` moves it (`git mv` when
+  it's tracked), repoints the line in your `AGENTS.md` / `CLAUDE.md` and the `cli` in `qa.config.json`.
+  Every other command stops with that hint until the folder has moved.
+- Scripts are stamped `// qagaze flow:` and the version file is `.qagaze-version`. The old forms are
+  still read, so nothing needs restamping.
+- The agent skill is `skills/qagaze` (name `qagaze`); `qagaze install-skill` replaces an installed
+  `qa-assist` skill.
+- Reports carry the new mark: `report.html` has it in the header and as the favicon. Brand assets
+  (mark, wordmarks, social preview) and their rules are in `docs/brand/`.
+- The README, guide, playbook, skill and templates use the new name.
+
+What stays the same: `.env.qa`, `qa.config.json` and its keys, the `QA_*` variables (`QA_HEADED`,
+`QA_REUSE_*`…), flows, scripts, the runtime API, `knowledge/` and the run layout.
+
+**Migrating:** in each repo, run `npx -y github:sudipnext/qagaze update` (or rerun `install.sh`, then
+`qagaze update`), and commit the move. Then `qagaze install-skill` to swap the agent skill. The
+`qa-assist` command still works in 0.6: it prints a notice and runs `qagaze`. **The alias is removed
+in 0.7.**
+
 Three themes: a new engine (Playwright), checks that need no scripts (crawl, accessibility, budgets), and
 a knowledge store so QA remembers what it found and what the team decided.
 
@@ -10,12 +39,12 @@ a knowledge store so QA remembers what it found and what the team decided.
 **Playwright engine.** Flow scripts run on Playwright instead of k6 browser. k6 browser's page API
 was close to Playwright's but not the same: no `setInputFiles`, no download events, no trace viewer,
 its own polling `expect`, and a separate k6 binary to install. Now the page, the locators and `expect`
-are Playwright's own, so what an agent knows about Playwright applies as is, and qa-assist needs only
+are Playwright's own, so what an agent knows about Playwright applies as is, and QAGaze needs only
 Node and a Chromium.
 
 - Scripts are `scripts/<id>.flow.mjs` and import `../lib/qa.mjs` (runtime 1.0.0). The flow's time limit
   goes in `flow(title, fn, { timeout })`; `flowOptions` and `export const options` are gone.
-- `qa-assist run` runs each flow under the qa-assist harness (`src/harness.mjs`) in its own Chromium
+- `qagaze run` runs each flow under the QAGaze harness (`src/harness.mjs`) in its own Chromium
   and browser context. Each flow's own output goes to `logs/<flow>.log` in the run dir.
 - Runtime: Playwright's `expect` (web-first assertions, plain-value matchers, `expect.soft`,
   `expect.poll`; default timeout 10 s). `upload()` uses `setInputFiles`. New `download(name, action)`
@@ -24,15 +53,15 @@ Node and a Chromium.
 - A flow that failed keeps its Playwright trace in `traces/<flow>.zip` (`npx playwright show-trace`).
 - Browser: `browser.executablePath`, else Playwright's Chromium, else a system Chrome/Chromium.
   `doctor` checks Node, Playwright and the browser instead of k6. `install.sh` installs Playwright
-  (pinned) and its Chromium; `qa-assist upgrade` runs `npm install` after `git pull`.
+  (pinned) and its Chromium; `qagaze upgrade` runs `npm install` after `git pull`.
 - Load mode is removed: no `run --load`, `--vus`, `--duration` or `load` config block.
 - Playbook, skill, guide, README and the flow template describe the Playwright scripts, the runtime
   API, and using the trace to diagnose a failure.
 
 **Migrating from 0.5**
-- Run `qa-assist update` in each repo: it installs `lib/qa.mjs` and removes the k6 runtime `lib/qa.js`
+- Run `qagaze update` in each repo: it installs `lib/qa.mjs` and removes the k6 runtime `lib/qa.js`
   (`doctor` warns while it's still there).
-- Old k6 scripts (`scripts/<id>.k6.js`) show as `legacy-k6` in `qa-assist flows`. A QA run skips them
+- Old k6 scripts (`scripts/<id>.k6.js`) show as `legacy-k6` in `qagaze flows`. A QA run skips them
   as `k6 script, rebuild for Playwright` (listed under Not built; `--strict` fails them), `--only` on one
   refuses (exit 2), and `stamp` refuses with how to rewrite it. Say "build scripts" and the agent
   rewrites them as `.flow.mjs`: mostly mechanical, the same steps and locators. When both files exist,
@@ -44,7 +73,7 @@ Node and a Chromium.
 Checks that need no script: a crawl of every page, and accessibility and performance evidence on every
 step of every flow.
 
-- **`qa-assist crawl`** visits every same-origin page reachable from the start page, breadth-first and
+- **`qagaze crawl`** visits every same-origin page reachable from the start page, breadth-first and
   signed out, through the same harness as `run`: one step and screenshot per page, a normal run dir
   (`run.kind: "crawl"`) with a `crawl` section (pages, broken links with the page that links to them,
   external and skipped links), shown as tables in `summary.md`, `review.md` and `report.html`. Options
@@ -67,33 +96,33 @@ step of every flow.
 - The test fixture app has switchable planted bugs (`FIXTURE_BUGS=broken-link,console-error,…`) and a
   multi-page site, which the tests use for crawl, accessibility and budgets.
 
-**Migrating:** nothing to do. `qa-assist update` brings the new `AGENTS.md`; add `checks` and
+**Migrating:** nothing to do. `qagaze update` brings the new `AGENTS.md`; add `checks` and
 `budgets` to `qa.config.json` only to change the defaults. Both default to `warn`, so no gate that
 passed on 0.5 fails on 0.6 because of them. To make one fail the gate, set its mode to `fail`.
 
 ### Knowledge store
 
-`qa-assist/knowledge/` replaces `NOTES.md`: committed with the repo, written by the agent, reviewed in
+`qagaze/knowledge/` replaces `NOTES.md`: committed with the repo, written by the agent, reviewed in
 PRs.
 
-- **Bug ledger** (`knowledge/bugs/<fingerprint>.md`): `qa-assist report` files each validated run's
+- **Bug ledger** (`knowledge/bugs/<fingerprint>.md`): `qagaze report` files each validated run's
   findings (not test bugs or environment problems) by a fingerprint of flow, category and title (the
   step and error for a failed check). It prints `bug ledger: n new · n recurring · n regressed · n fixed
   since last run`; findings in `report.html` show *New*, *Recurring ×n* or *Regressed*, and a *Fixed
-  since last run* box lists what went away. qa-assist owns the front matter (status, severity, flows,
+  since last run* box lists what went away. QAGaze owns the front matter (status, severity, flows,
   first and last seen, times seen, fixed in) and the `## Evidence` list; the agent fills `## Repro` and
   `## Root cause`. Re-reporting a run doesn't count it twice (`<run>/ledger.json`); runs that aren't
-  frozen don't touch the ledger. `qa-assist bugs` lists it.
-- **Decisions** (`qa-assist decide`, `knowledge/decisions/`): `--kind intended | ignore | accept-until
+  frozen don't touch the ledger. `qagaze bugs` lists it.
+- **Decisions** (`qagaze decide`, `knowledge/decisions/`): `--kind intended | ignore | accept-until
   --expires <date>` for one bug (fingerprint or `<run>:<finding id>`) or a class (`--title` / `--url`
   regex). Matching findings move to *Accepted by decisions* and stop counting; failed checks are never
-  suppressed. `qa-assist decisions` lists them, expired ones under *Decisions to review*. `report.md`
+  suppressed. `qagaze decisions` lists them, expired ones under *Decisions to review*. `report.md`
   gets a ledger block and a decisions block.
-- **Recall** (`qa-assist recall <flow…> | --route | --files | --changed [--base main]`): one Markdown
+- **Recall** (`qagaze recall <flow…> | --route | --files | --changed [--base main]`): one Markdown
   brief, at most `knowledge.recallLines` (150) lines: open and regressed bugs, decisions that apply,
   the flow's notes (`knowledge/flows/<id>.md`, matched by front matter `routes:` / `files:`), its last 3
   results and the top of `lessons.md`. `--json` for the full data.
-- **`qa-assist knowledge [--check [--apply]]`**: counts, then what to tidy (bugs fixed more than
+- **`qagaze knowledge [--check [--apply]]`**: counts, then what to tidy (bugs fixed more than
   `archiveAfterRuns` (10) runs ago, expired or invalid decisions, notes naming missing files or flows,
   `lessons.md` over `lessonsMaxLines` (80), a leftover `NOTES.md`). `--apply` moves the old fixed bugs to
   `knowledge/archive/`; an archived bug found again comes back as regressed.
@@ -101,7 +130,7 @@ PRs.
   Root cause for new bugs, record decisions as soon as the user rules on a finding, end every "build
   scripts" with `knowledge --check`.
 
-**Migrating:** run `qa-assist update`. It adds the missing `knowledge/` files (`flows/`, `lessons.md`,
+**Migrating:** run `qagaze update`. It adds the missing `knowledge/` files (`flows/`, `lessons.md`,
 `app.md`) and moves `NOTES.md` to `knowledge/lessons.md`; when `lessons.md` already exists it leaves
 both and warns, so merge them by hand. `init --force` never overwrites `knowledge/`. Commit
 `knowledge/`. The `knowledge` block in `qa.config.json` is optional.
