@@ -93,6 +93,7 @@ export function validateJudgments(j, results, runDir) {
     errors.push(`verdict "${j.verdict}" not allowed: ${mismatched.map((s) => `${s.flow} #${s.step}`).join(", ")} ${mismatched.length > 1 ? "don't" : "doesn't"} match the flow spec (matches_spec: "no"). That's a script bug: triage it \`test-bug\` and list the flow as "needs rebuild" (rebuild it in a separate pass, AGENTS.md section C, then run again)`);
   for (const f of results.flows) {
     if (f.status !== "passed") continue;
+    if (results.run?.kind === "crawl" && !f.spec) continue; // a crawl has no spec to match
     const unchecked = f.steps.filter((s) => !MATCHES_SPEC.includes(steps.find((x) => x?.flow === f.id && x?.step === s.index)?.matches_spec));
     if (!unchecked.length) continue;
     const msg = `passed flow ${f.id}: step${unchecked.length > 1 ? "s" : ""} ${unchecked.map((s) => `#${s.index}`).join(", ")} ${unchecked.length > 1 ? "have" : "has"} no matches_spec (intent review: walk the screenshots against the spec steps)`;
@@ -173,6 +174,23 @@ export function checkCounts(g) {
       return ` · ${x.count} ${x.count === 1 ? one : many} (${how})`;
     })
     .join("");
+}
+
+/** "6 pages, 1 broken link, 1 external, 2 skipped" for a crawl run's results.crawl. */
+export function crawlLine(cr) {
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  return `${plural(cr.pages.length, "page")}, ${plural(cr.brokenLinks.length, "broken link")}, ${cr.external.length} external, ${cr.skipped.length} skipped${cr.partial ? " (partial: the crawl didn't finish)" : ""}`;
+}
+
+/** What went wrong on one crawled page, for the tables: "HTTP 404", "uncaught error", "2 console errors"… */
+export function crawlProblems(p) {
+  const out = [];
+  if (p.status === 0) out.push(`didn't load${p.error ? `: ${p.error}` : ""}`);
+  else if (p.status >= 400) out.push(`HTTP ${p.status}`);
+  if (p.pageErrors?.length) out.push(`uncaught error: ${p.pageErrors[0]}`);
+  if (p.consoleErrors) out.push(`${p.consoleErrors} console error${p.consoleErrors > 1 ? "s" : ""}`);
+  if (p.failedRequests) out.push(`${p.failedRequests} failed request${p.failedRequests > 1 ? "s" : ""}`);
+  return out;
 }
 
 const findingKey = (f) => `${f.flow ?? ""}|${String(f.title ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`;
@@ -274,6 +292,7 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
         .join("")}</div>`
     : "";
   const notRun = r.notRun.length ? `<div class="card"><b>Not run</b>${r.notRun.map((n) => `<div class="row small">${esc(n.id)} <span class="lbl">${esc(n.reason)}</span></div>`).join("")}</div>` : "";
+  const crawlCard = r.crawl ? crawlHtml(r.crawl) : "";
   const frozenBox = frozenWarnings(run).map((w) => `<div class="card warnbox"><b>${esc(cap(w.split(":")[0]))}</b><div class="small">${esc(w.slice(w.indexOf(":") + 1).trim())}</div></div>`).join("");
   const t = run.timing;
   const timeRow = t ? `<div class="lbl small">Time (wall clock): ${esc(timingLine(t))}${run.frozen ? ` · <span class="t-ok">frozen scripts</span>` : ""}</div>` : "";
@@ -288,7 +307,7 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
 <div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
-${flowCards}${net}${notRun}${notBuilt}
+${crawlCard}${flowCards}${net}${notRun}${notBuilt}
 <div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.engine ?? "")}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
@@ -334,6 +353,23 @@ function budgetTable(f, r) {
 
 const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
 
+function crawlHtml(cr) {
+  const td = (s) => `<td>${esc(s)}</td>`;
+  const pageRows = cr.pages
+    .map((p, i) => {
+      const probs = crawlProblems(p);
+      const bad = p.status === 0 || p.status >= 400 || p.pageErrors?.length;
+      return `<tr>${td(i + 1)}<td class="mono">${esc(p.url)}${p.redirectedTo ? ` <span class="lbl">→ ${esc(p.redirectedTo)}</span>` : ""}</td><td><span class="pill ${bad ? "bad" : p.status ? "ok" : "neutral"}">${esc(p.status ?? "–")}</span></td><td class="mono">${esc(p.from ?? "start")}</td>${td(p.depth)}<td class="${bad ? "t-bad" : probs.length ? "t-warn" : ""}">${esc(probs.join("; "))}</td></tr>`;
+    })
+    .join("");
+  const list = (title, rows, fmt) => (rows.length ? `<div class="lbl small" style="margin-top:10px"><b>${title}</b></div>${rows.map((x) => `<div class="row small">${fmt(x)}</div>`).join("")}` : "");
+  return `<div class="card" id="crawl"><div class="head"><b>Crawl</b><span class="lbl small">${esc(crawlLine(cr))} · start ${esc(cr.settings?.start ?? "/")} · depth ${esc(cr.settings?.depth ?? "")} · max ${esc(cr.settings?.maxPages ?? "")}</span></div>
+<table class="crawl"><thead><tr><th>#</th><th>Page</th><th>Status</th><th>From</th><th>Depth</th><th>Problems</th></tr></thead><tbody>${pageRows}</tbody></table>
+${list("Broken links", cr.brokenLinks, (b) => `<span class="pill bad">${esc(b.status || "failed")}</span><span class="mono">${esc(b.url)}</span><span class="lbl">linked from ${esc(b.from)}</span>`)}
+${list("External links (not visited)", cr.external, (x) => `<span class="mono">${esc(x.url)}</span><span class="lbl">from ${esc(x.from ?? "")}</span>`)}
+${list("Skipped", cr.skipped, (x) => `<span class="mono">${esc(x.url)}</span><span class="lbl">${esc(x.reason)}${x.from ? ` · from ${esc(x.from)}` : ""}</span>`)}</div>`;
+}
+
 const CSS = `
 :root{--bg:#f7f7f5;--card:#fff;--text:#1f1f1d;--muted:#6b6a66;--border:rgba(0,0,0,.09);--neutral:#efeee9;
 --ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#854f0b;--acc-bg:#e6f1fb;--acc:#185fa5;--radius:8px}
@@ -359,6 +395,7 @@ pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px
 .step .small{margin-top:4px}details summary{cursor:pointer}.warnbox{border-color:var(--warn)}
 .foot{padding:4px}a{color:var(--acc)}
 .a11y{margin-top:12px}.a11y table{border-collapse:collapse;width:100%;margin-top:4px}.a11y th,.a11y td{text-align:left;vertical-align:top;padding:4px 8px;border-top:1px solid var(--border)}.a11y td.mono{word-break:break-all}
+table.crawl{width:100%;border-collapse:collapse;font-size:12px}table.crawl th,table.crawl td{text-align:left;padding:4px 8px;border-top:1px solid var(--border);vertical-align:top}
 dialog{border:none;border-radius:12px;padding:8px;max-width:95vw;max-height:95vh;background:var(--card)}dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog img{max-width:92vw;max-height:85vh;display:block}
 @media (max-width:700px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}`;

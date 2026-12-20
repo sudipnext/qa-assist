@@ -101,6 +101,7 @@ export async function cmdRun(argv) {
   const startedAt = new Date();
   const run = {
     id: runId,
+    kind: "run",
     startedAt: startedAt.toISOString(),
     repo: path.basename(repoDir),
     branch: git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir),
@@ -217,6 +218,8 @@ export function checksEnv(config) {
 }
 
 let currentFlow = null; // pid of the harness running now, for the signal handler
+/** The pid of the harness running now (null between flows), for a command's signal handler. */
+export const currentHarnessPid = () => currentFlow;
 
 const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD/i;
 // Set by the runner itself (QA_RUN_DIR, QA_FLOW_ID, QA_BROWSER_PATH, …): not overridable with --env.
@@ -242,7 +245,7 @@ export function parseExtraEnv(pairs, { only } = {}) {
   return out;
 }
 
-async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, secrets = [], browserPath, headed, display, failFast, live }) {
+export async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, secrets = [], browserPath, headed, display, failFast, live }) {
   const env = {
     ...process.env,
     ...envFile,
@@ -486,7 +489,7 @@ export function engineVersion() {
   return v ? `playwright ${v}` : "playwright";
 }
 
-function readLatest(reportsDir) {
+export function readLatest(reportsDir) {
   const link = path.join(reportsDir, "latest");
   try {
     return path.basename(readlinkSync(link));
@@ -495,7 +498,7 @@ function readLatest(reportsDir) {
   }
 }
 
-function relinkLatest(reportsDir, runId) {
+export function relinkLatest(reportsDir, runId) {
   const link = path.join(reportsDir, "latest");
   try {
     if (lstatSync(link)) unlinkSync(link);
