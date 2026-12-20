@@ -7,6 +7,7 @@ requires: []
 # after: [other-flow-id]   run after these flows; skipped if one of them didn't pass
 # restart: before          restart the app first (app.restart, or app.stop + app.start)
 # timeout: 25m             this flow's time limit (default: qa.config.json flowTimeout)
+# budgets: { lcpMs: 4000, consoleErrors: 2 fail }   this flow's page budgets (default: qa.config.json budgets)
 ---
 <!-- Copy this file to flows/<id>.md (or run `qa-assist new <id>`). Write it in plain language:
      the agent turns it into scripts/<id>.flow.mjs. `requires` lists the .env.qa names the flow needs, as

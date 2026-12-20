@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0
+
+Three themes: a new engine (Playwright), checks that need no scripts (crawl, accessibility, budgets), and
+a knowledge store so QA remembers what it found and what the team decided.
+
+### Engine
 
 **Playwright engine.** Flow scripts run on Playwright instead of k6 browser. k6 browser's page API
 was close to Playwright's but not the same: no `setInputFiles`, no download events, no trace viewer,
@@ -33,6 +38,73 @@ Node and a Chromium.
   rewrites them as `.flow.mjs`: mostly mechanical, the same steps and locators. When both files exist,
   the `.flow.mjs` is used and the `.k6.js` is ignored (`flows` and `doctor` say so).
 - A `load` block in `qa.config.json` is ignored now; delete it if you like. k6 itself is no longer needed.
+
+### Crawl, accessibility, budgets
+
+Checks that need no script: a crawl of every page, and accessibility and performance evidence on every
+step of every flow.
+
+- **`qa-assist crawl`** visits every same-origin page reachable from the start page, breadth-first and
+  signed out, through the same harness as `run`: one step and screenshot per page, a normal run dir
+  (`run.kind: "crawl"`) with a `crawl` section (pages, broken links with the page that links to them,
+  external and skipped links), shown as tables in `summary.md`, `review.md` and `report.html`. Options
+  `--start`, `--depth` (3), `--max-pages` (50), repeatable `--include` / `--exclude` regexes (the
+  default exclude skips logout and delete links; `--exclude` replaces it), defaults in `qa.config.json`
+  `crawl`. The gate fails on a page that answers >= 400 or doesn't load, and on an uncaught page error;
+  console errors and failed sub-requests are listed. `run` results now carry `run.kind: "run"`.
+- **Accessibility:** axe-core 4.14.1 (pinned) checks the page after every step. `checks.a11y` is `warn`
+  (the default), `fail` or `off`; `checks.a11yImpact` (`serious`) sets the lowest impact that counts.
+  Violations are recorded under the step that first showed them; `step(name, fn, { a11y: false })`
+  skips one step.
+- **Page budgets:** `budgets.consoleErrors` (0), `failedRequests` (0), `lcpMs` (2500) and `cls` (0.1),
+  each `{ max, mode }` with mode `warn` (default), `fail` or `off`. Steps record LCP and CLS (`vitals`);
+  each breach names the step with the worst value. A flow's front matter `budgets:` overrides them.
+- `results.json`: per-flow `a11y` and `budgets`, `gate.checks.a11y` (`{ mode, count, failed }`) and
+  `gate.checks.budgets` (also `failing`), `run.checks` and `run.budgets`. Crawl runs get both too.
+- The playbook judges violations and breaches like console errors (findings with category
+  `accessibility` / `performance`), and crawls once at setup, then only on request ("crawl", "check
+  every page").
+- The test fixture app has switchable planted bugs (`FIXTURE_BUGS=broken-link,console-error,…`) and a
+  multi-page site, which the tests use for crawl, accessibility and budgets.
+
+**Migrating:** nothing to do. `qa-assist update` brings the new `AGENTS.md`; add `checks` and
+`budgets` to `qa.config.json` only to change the defaults. Both default to `warn`, so no gate that
+passed on 0.5 fails on 0.6 because of them. To make one fail the gate, set its mode to `fail`.
+
+### Knowledge store
+
+`qa-assist/knowledge/` replaces `NOTES.md`: committed with the repo, written by the agent, reviewed in
+PRs.
+
+- **Bug ledger** (`knowledge/bugs/<fingerprint>.md`): `qa-assist report` files each validated run's
+  findings (not test bugs or environment problems) by a fingerprint of flow, category and title (the
+  step and error for a failed check). It prints `bug ledger: n new · n recurring · n regressed · n fixed
+  since last run`; findings in `report.html` show *New*, *Recurring ×n* or *Regressed*, and a *Fixed
+  since last run* box lists what went away. qa-assist owns the front matter (status, severity, flows,
+  first and last seen, times seen, fixed in) and the `## Evidence` list; the agent fills `## Repro` and
+  `## Root cause`. Re-reporting a run doesn't count it twice (`<run>/ledger.json`); runs that aren't
+  frozen don't touch the ledger. `qa-assist bugs` lists it.
+- **Decisions** (`qa-assist decide`, `knowledge/decisions/`): `--kind intended | ignore | accept-until
+  --expires <date>` for one bug (fingerprint or `<run>:<finding id>`) or a class (`--title` / `--url`
+  regex). Matching findings move to *Accepted by decisions* and stop counting; failed checks are never
+  suppressed. `qa-assist decisions` lists them, expired ones under *Decisions to review*. `report.md`
+  gets a ledger block and a decisions block.
+- **Recall** (`qa-assist recall <flow…> | --route | --files | --changed [--base main]`): one Markdown
+  brief, at most `knowledge.recallLines` (150) lines: open and regressed bugs, decisions that apply,
+  the flow's notes (`knowledge/flows/<id>.md`, matched by front matter `routes:` / `files:`), its last 3
+  results and the top of `lessons.md`. `--json` for the full data.
+- **`qa-assist knowledge [--check [--apply]]`**: counts, then what to tidy (bugs fixed more than
+  `archiveAfterRuns` (10) runs ago, expired or invalid decisions, notes naming missing files or flows,
+  `lessons.md` over `lessonsMaxLines` (80), a leftover `NOTES.md`). `--apply` moves the old fixed bugs to
+  `knowledge/archive/`; an archived bug found again comes back as regressed.
+- The playbook: recall before building or judging a flow, never read `knowledge/` whole, fill Repro /
+  Root cause for new bugs, record decisions as soon as the user rules on a finding, end every "build
+  scripts" with `knowledge --check`.
+
+**Migrating:** run `qa-assist update`. It adds the missing `knowledge/` files (`flows/`, `lessons.md`,
+`app.md`) and moves `NOTES.md` to `knowledge/lessons.md`; when `lessons.md` already exists it leaves
+both and warns, so merge them by hand. `init --force` never overwrites `knowledge/`. Commit
+`knowledge/`. The `knowledge` block in `qa.config.json` is optional.
 
 ## 0.5.0
 

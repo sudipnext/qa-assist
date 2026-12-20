@@ -5,10 +5,15 @@ Scripted browser QA for this repo, judged by a coding agent, set up with the [qa
 - `flows/*.md`: **what** to test, in plain language (people own these)
 - `scripts/*.flow.mjs`: Playwright flow scripts the agent writes from the flows (they import `lib/qa.mjs`)
 - `AGENTS.md`: the playbook the agent follows ("Start QA")
-- `NOTES.md`: what the agent learned about this app
-- `qa.config.json`: how to start the app, where it runs, and `browser.headed` (headless unless `true`)
+- `knowledge/`: what QA has learned about this app, committed and reviewed in PRs. `bugs/` is the bug
+  ledger (one file per bug, tracked across runs), `decisions/` the team's rulings on findings
+  (`qa-assist decide`), `flows/<id>.md` the agent's notes per flow, `lessons.md` app-wide lessons,
+  `app.md` the app map. The agent reads it through `qa-assist recall`, never whole.
+- `qa.config.json`: how to start the app, where it runs, `browser.headed` (headless unless `true`),
+  accessibility checks (`checks`), page budgets (`budgets`), knowledge limits (`knowledge`) and, if you
+  add it, `crawl` defaults
 - `.env.qa`: the test env: variables copied from the app's env file, same names (gitignored)
 - `reports/runs/<run>/report.html`: results (gitignored)
 
 Ask your agent: "Start QA" (it sets things up and asks you once), "QA this branch", "QA only checkout",
-or "add a QA flow for …".
+"crawl" (every page, no scripts), "add a QA flow for …", or tell it a finding is intended.

@@ -1,6 +1,6 @@
 ---
 name: qa-assist
-description: "Browser QA for any web app with Playwright scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'build scripts' / 'build <flow>', or to add/update a QA flow. You write Playwright flow scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
+description: "Browser QA for any web app with Playwright scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'crawl' / 'check every page', to 'build scripts' / 'build <flow>', to add/update a QA flow, or says a QA finding is intended or can be ignored. You write Playwright flow scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself, write the report and keep the repo's QA knowledge store (bug ledger, decisions, notes)."
 ---
 
 # qa-assist
@@ -21,8 +21,9 @@ Look for `qa-assist/qa.config.json` from the repo root.
   prefix in `qa-assist/qa.config.json` → `cli`; `--link-agents` adds a one-line pointer in the repo's
   `AGENTS.md` / `CLAUDE.md` so future sessions find the playbook. Then follow `qa-assist/AGENTS.md`
   section 0: read the repo, run `qa-assist discover` (read-only) to find a running app, fill the config,
-  draft the flows, run `qa-assist doctor`, and only then send the user **one** message with what you set
-  up, the drafted flows and every question left, batched: headed or headless browser (default headless,
+  draft the flows, run `qa-assist doctor`, then `qa-assist crawl` once it's ready (every page reachable
+  signed out, no scripts needed), and only then send the user **one** message with what you set up, the
+  crawl's top findings, the drafted flows and every question left, batched: headed or headless browser (default headless,
   saved as `browser.headed` in `qa.config.json`), the env names they must copy into `.env.qa`, and
   anything serious (a shared or deployed environment, paid providers). One "go" approves it all.
 - **There**: go straight to step 2.
@@ -33,7 +34,7 @@ Read `qa-assist/AGENTS.md` and follow it. It is versioned with the repo and is t
 the one opening message (section 0), setup (A), drafting flows for a single approval of the set (B),
 building scripts for approved flows and fixing their failures yourself (C), and running QA on the frozen
 scripts: one run → judge every screenshot → triage → `judgments.json` → `qa-assist report` →
-`report.md` → reply (D).
+`report.md` → reply (D), and crawling (E).
 
 ## Two commands: "build scripts" and "run QA"
 
@@ -60,6 +61,31 @@ Building scripts and running QA are separate, and scripts are built only when th
   file changed mid-run. The run prints the wall-clock time per flow and in total.
 - **First-time setup** ("start QA" on a fresh repo) still builds the approved set once (C), since there
   is nothing to run yet, then runs QA (D).
+- **"crawl"** / "check every page" → `qa-assist crawl` (section E): every same-origin page reachable from
+  the start page, breadth-first and signed out, one step and screenshot per page. The gate fails on
+  broken links (>= 400, didn't load) and uncaught page errors. Judge it like a run. Crawl once at
+  setup; after that only when the user asks.
+
+**Judging evidence.** Every step (crawl pages too) also records axe-core accessibility violations
+(`checks.a11y`) and page budgets (`budgets`: console errors, failed requests, LCP, CLS). Both warn by
+default and fail the gate in `fail` mode. `review.md` lists them: triage them like console errors, as
+findings with category `accessibility` or `performance` when they're real.
+
+## The knowledge store (`qa-assist/knowledge/`)
+
+Shared and committed: you write it, people review it in PRs; qa-assist owns the bug files' front
+matter. It holds the bug ledger (`bugs/`), the user's decisions (`decisions/`), per-flow notes
+(`flows/<id>.md`, front matter `routes:` / `files:`), `lessons.md` (app-wide) and `app.md`.
+
+- **Never read `knowledge/` whole.** Before building or judging a flow, `qa-assist recall <flow…>`;
+  for "QA this branch", `qa-assist recall --changed`. `qa-assist bugs` lists the ledger.
+- **After `qa-assist report`** (it prints `bug ledger: n new · n recurring · n regressed · n fixed`):
+  fill `## Repro` and `## Root cause` in the ledger files of **new** bugs only.
+- **User says a finding is intended or ignorable:** `qa-assist decide <run>:<finding id> --kind
+  intended|ignore --reason "<their words>"` right away (`accept-until --expires YYYY-MM-DD` for "fine
+  for now"), rerun `qa-assist report`, and list it in your next report. No approval step.
+- **Build learnings** go to `knowledge/flows/<id>.md`; one seen in a second flow moves to
+  `knowledge/lessons.md`. End every "build scripts" with `qa-assist knowledge --check` and act on it.
 
 **Build cheaply** (paid flows cost real money): read the repo before the first run and map every spec
 step to its real route, component and element (aria-label, role, i18n text, dialogs and tours that pop
@@ -136,7 +162,7 @@ Paid flows: watch them closely, so a broken script doesn't spend credits on late
   shared environment, spending real money on a paid provider the first time.
 
 Batch these into the one opening message. No "shall I continue?", no questions between flows, no asking
-again what was already answered (in the chat, `qa.config.json` or `NOTES.md`).
+again what was already answered (in the chat, `qa.config.json` or `knowledge/`, via `qa-assist recall`).
 
 ## Never
 

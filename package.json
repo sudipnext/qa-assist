@@ -1,6 +1,6 @@
 {
   "name": "qa-assist",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Scripted browser QA with Playwright, judged by your coding agent (Claude Code, Codex, Hermes). You write what to test; the agent writes the flow scripts, runs them, reviews the screenshots and writes the report.",
   "type": "module",
   "bin": {
