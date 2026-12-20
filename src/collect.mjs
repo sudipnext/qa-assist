@@ -5,10 +5,11 @@
 //   report.html   the visual report (scripted results only until the agent adds judgments.json)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { buildReport, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
+import { buildReport, crawlLine, crawlProblems, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
 
-export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [] }) {
+/** `crawl` (qa-assist crawl only): { settings, pages, brokenLinks, external, skipped }, kept as results.crawl. */
+export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict = false, ignoreRequests = [], crawl = null }) {
   const outFlows = flows.map((f) => shapeFlow(f, runDir, ignoreRequests));
   // Flows a QA run skipped because their script isn't built: not a failure, unless --strict (CI).
   const unbuilt = (run.notBuilt ?? []).length;
@@ -36,6 +37,7 @@ export function buildRunOutputs({ runDir, run, flows, notRun, appFailed, strict 
     network: aggregateNetwork(outFlows),
     console: aggregateConsole(outFlows),
     diff: prev ? diffRuns(prev, outFlows) : null,
+    ...(crawl ? { crawl } : {}),
   };
   writeFileSync(path.join(runDir, "results.json"), JSON.stringify(results, null, 2));
   writeFileSync(path.join(runDir, "summary.md"), summaryMd(results));
@@ -188,7 +190,7 @@ const cell = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\s*\n\s*/g, "
 function summaryMd(r) {
   const L = [];
   const { run, gate } = r;
-  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : `# QA run ${run.id}`);
+  L.push(run.reuse ? `# Build run (reused state) ${run.id}` : run.kind === "crawl" ? `# Crawl run ${run.id}` : `# QA run ${run.id}`);
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.engine ?? "playwright"}`);
@@ -203,6 +205,7 @@ function summaryMd(r) {
   L.push("|---|---|---|---|---|");
   for (const f of r.flows)
     L.push(`| ${f.id} | ${f.status} | ${f.steps.filter((s) => s.status === "passed").length}/${f.steps.length} | ${sec(f.ms)} | ${cell(f.error?.split("\n")[0]?.slice(0, 160))} |`);
+  if (r.crawl) L.push("", ...crawlMd(r.crawl));
   const traced = r.flows.filter((f) => f.trace?.length && f.status !== "skipped");
   if (traced.length) {
     L.push("", "## Spec steps", "", "Each numbered step of the flow spec beside the script step that did it.");
@@ -242,16 +245,24 @@ function reviewMd(r) {
   L.push("in `judgments.json` (format: qa-assist/AGENTS.md), then run `qa-assist report`. Failed scripted checks");
   L.push("are facts: triage them, never mark them as passing.");
   L.push("");
-  L.push("**Intent review** (every passed flow): walk its step screenshots in order beside the spec steps in");
-  L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
-  L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
-  L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
-  L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
-  L.push("`qa-assist report` refuses a pass with any \"no\".");
-  L.push("");
-  L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
-  L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
-  L.push("followed by a new run.");
+  if (r.run.kind === "crawl") {
+    L.push("**Crawl run**: one step per page, no flow spec, so there's no intent review (no `matches_spec`).");
+    L.push("Judge each page's screenshot against its `expect` (the page renders its content, no error page,");
+    L.push("blank screen or broken layout), and triage the broken links, uncaught errors, console errors and");
+    L.push("failed requests in the crawl table below.");
+    L.push("", ...crawlMd(r.crawl ?? { pages: [], brokenLinks: [], external: [], skipped: [] }));
+  } else {
+    L.push("**Intent review** (every passed flow): walk its step screenshots in order beside the spec steps in");
+    L.push("the table and confirm the journey is the one the spec describes: the right page, the right data, the");
+    L.push("choice the spec names, the result it asks for. Record `matches_spec: \"yes\"` or `\"no\"` with a one-line");
+    L.push("`spec_reason` for every step. A \"no\" (wrong item, a skipped choice, a check that passed on the wrong");
+    L.push("element) is a script bug: triage it `test-bug` and list the flow as \"needs rebuild\" in the report.");
+    L.push("`qa-assist report` refuses a pass with any \"no\".");
+    L.push("");
+    L.push("The scripts are frozen for this run: don't edit them or rerun flows to get a pass. Judging adds");
+    L.push("findings; it never changes a result. Rebuilding a script is a separate pass (AGENTS.md section C),");
+    L.push("followed by a new run.");
+  }
   L.push("");
   L.push(`Gate: **${r.gate.status.toUpperCase()}** · ${r.flows.reduce((n, f) => n + f.steps.length, 0)} steps in ${r.flows.length} flows`);
   for (const f of r.flows) {
@@ -286,6 +297,26 @@ function reviewMd(r) {
   if (nb) L.push("", `${nb} (A QA run never builds them; list them in report.md with this line.)`);
   L.push("");
   return L.join("\n");
+}
+
+/** The crawl section of summary.md / review.md: a table of pages, then broken, external and skipped links. */
+function crawlMd(cr) {
+  const L = ["## Crawl", "", `${crawlLine(cr)}. Start ${cr.settings?.start ?? "/"}, depth ${cr.settings?.depth ?? "?"}, max ${cr.settings?.maxPages ?? "?"} pages.`, ""];
+  L.push("| # | Page | Status | From | Depth | Problems |", "|---|---|---|---|---|---|");
+  cr.pages.forEach((p, i) => L.push(`| ${i + 1} | ${cell(p.url)}${p.redirectedTo ? ` → ${cell(p.redirectedTo)}` : ""} | ${p.status ?? "–"} | ${cell(p.from ?? "start")} | ${p.depth} | ${cell(crawlProblems(p).join("; "))} |`));
+  if (cr.brokenLinks.length) {
+    L.push("", "### Broken links");
+    for (const b of cr.brokenLinks) L.push(`- ${b.url} → ${b.status || "didn't load"} (linked from ${b.from})`);
+  }
+  if (cr.external.length) {
+    L.push("", "### External links (not visited)");
+    for (const x of cr.external) L.push(`- ${x.url}${x.from ? ` (from ${x.from})` : ""}`);
+  }
+  if (cr.skipped.length) {
+    L.push("", "### Skipped");
+    for (const x of cr.skipped) L.push(`- ${x.url}: ${x.reason}${x.from ? ` (from ${x.from})` : ""}`);
+  }
+  return L;
 }
 
 function readJson(p) {
