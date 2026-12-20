@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// qa-assist: scripted browser QA with k6, judged by your coding agent.
+// qa-assist: scripted browser QA with Playwright, judged by your coding agent.
 import { cmdDoctor, cmdFlows, cmdInit, cmdInstallSkill, cmdNew, cmdStamp, cmdUpdate, cmdUpgrade } from "../src/commands.mjs";
 import { cmdDiscover } from "../src/discover.mjs";
 import { cmdReport } from "../src/report.mjs";
@@ -7,16 +7,16 @@ import { cmdStop, cmdWatch } from "../src/live.mjs";
 import { cmdRun } from "../src/run.mjs";
 import { c, PKG, UsageError } from "../src/util.mjs";
 
-const HELP = `qa-assist ${PKG.version}: scripted browser QA with k6, judged by your coding agent
+const HELP = `qa-assist ${PKG.version}: scripted browser QA with Playwright, judged by your coding agent
 
 Usage: qa-assist <command> [options]   (each command takes --help)
 
   init            create qa-assist/ in this repo
   new <id>        new flow spec from the template
-  flows           list flows and whether their k6 script is ok / missing / stale
+  flows           list flows and whether their flow script is ok / missing / stale
   stamp <id>      mark a script as written from the current flow spec
   discover        list local ports that answer HTTP (read-only; helps pick app.baseUrl)
-  doctor          check k6, browser, config, .env.qa, app, flows
+  doctor          check Playwright, browser, config, .env.qa, app, flows
   run             start the app, run the scripts, collect screenshots + evidence
   watch [run]     what a run is doing now; --follow prints each step as it ends
   stop [run]      stop the flow that is running now (recorded as stopped, not failed)

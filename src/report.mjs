@@ -246,9 +246,9 @@ ${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thu
         .join("\n\n");
       const flowErr = !failedAt && f.error ? esc(`error: ${f.error}`) : "";
       const arts = (f.artifacts ?? []).map((a) => (a.path ? `<a href="${esc(a.path)}">${esc(a.name)}</a>` : `<span class="t-bad">${esc(a.name)}: ${esc(a.error)}</span>`)).join(" · ");
-      const load = f.load ? loadTable(f.load) : "";
+      const trace = f.traceZip ? `<div class="lbl small">Playwright trace: <a href="${esc(f.traceZip)}">${esc(f.traceZip)}</a> <span class="mono">npx playwright show-trace ${esc(f.traceZip)}</span></div>` : "";
       return `<div class="card" id="flow-${esc(f.id)}"><div class="head"><div><b>${esc(f.id)}</b> <span class="lbl">· ${esc(f.title)} · ${f.steps.length} steps · ${sec(f.ms)}${f.scriptState && f.scriptState !== "ok" ? ` · script ${esc(f.scriptState)}` : ""}</span></div>${status}</div>
-${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr ? `<pre class="mono">${[detail, flowErr].filter(Boolean).join("\n\n")}</pre>` : ""}${f.errorScreenshot ? `<img class="thumb" src="${esc(f.errorScreenshot)}" alt="flow error">` : ""}${arts ? `<div class="lbl small">Artifacts: ${arts}</div>` : ""}${load}</div>`;
+${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr ? `<pre class="mono">${[detail, flowErr].filter(Boolean).join("\n\n")}</pre>` : ""}${f.errorScreenshot ? `<img class="thumb" src="${esc(f.errorScreenshot)}" alt="flow error">` : ""}${arts ? `<div class="lbl small">Artifacts: ${arts}</div>` : ""}${trace}</div>`;
     })
     .join("");
 
@@ -269,23 +269,17 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${run.reuse ? "Build run (reused state)" : "QA report"}: ${esc(run.repo)} ${esc(run.id)}</title><style>${CSS}</style></head><body><main>
 <div class="card"><div class="head"><div><div class="h1">${run.reuse ? "Build run (reused state)" : "QA report"}: ${esc(run.repo)}</div>
-<div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)} · ${esc(run.mode)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
+<div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
 <div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
 ${flowCards}${net}${notRun}${notBuilt}
-<div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.k6 ?? "")}</div>
+<div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.engine ?? "")}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
 document.querySelectorAll("img.shot,img.thumb,img.hidden-shot").forEach(el=>el.addEventListener("click",()=>{i.src=el.src;c.textContent=el.getAttribute("src");d.showModal()}));
 document.querySelectorAll(".more").forEach(el=>el.addEventListener("click",()=>{const h=el.closest(".step").querySelector(".hidden-shot");if(h)h.click()}));
 d.addEventListener("click",()=>d.close());</script></body></html>`;
-}
-
-function loadTable(l) {
-  const v = (m, unit = "ms") => (m == null ? "–" : unit === "ms" ? `${Math.round(m)} ms` : Number(m).toFixed(3));
-  const row = (k, unit) => (l[k] ? `<tr><td>${k}</td><td>${v(l[k].p75, unit)}</td><td>${v(l[k].p95, unit)}</td><td>${v(l[k].max, unit)}</td></tr>` : "");
-  return `<table class="load"><tr><th>Load (${l.vus ?? "?"} VUs, ${l.iterations ?? "?"} iterations${l.checks ? `, checks ${Math.round(l.checks.rate * 100)}%` : ""})</th><th>p75</th><th>p95</th><th>max</th></tr>${row("LCP")}${row("FCP")}${row("INP")}${row("TTFB")}${row("CLS", "")}${row("iteration")}</table>`;
 }
 
 const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
@@ -313,8 +307,7 @@ pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px
 .shot.failed{outline:2px solid var(--bad)}.shot.empty{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;cursor:default}
 .more{position:absolute;right:6px;bottom:6px;background:var(--card);border-radius:6px;font-size:11px;padding:1px 6px;cursor:pointer}.hidden-shot{display:none}
 .step .small{margin-top:4px}details summary{cursor:pointer}.warnbox{border-color:var(--warn)}
-table.load{margin-top:12px;border-collapse:collapse;font-size:13px;width:100%}table.load td,table.load th{text-align:left;padding:4px 8px;border-top:1px solid var(--border)}
-table.load th{font-weight:500}.foot{padding:4px}a{color:var(--acc)}
+.foot{padding:4px}a{color:var(--acc)}
 dialog{border:none;border-radius:12px;padding:8px;max-width:95vw;max-height:95vh;background:var(--card)}dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog img{max-width:92vw;max-height:85vh;display:block}
 @media (max-width:700px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}`;

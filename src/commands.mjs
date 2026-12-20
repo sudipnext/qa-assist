@@ -4,14 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isUp, restartPlan } from "./app.mjs";
-import { listFlows, orderFlows, stampScript } from "./flows.mjs";
-import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, resolveHeaded, SECRET_KEY_RE, UsageError, which } from "./util.mjs";
+import { listFlows, orderFlows, SCRIPT_EXT, stampScript } from "./flows.mjs";
+import { engineVersion, playwrightChromium, resolveBrowser } from "./run.mjs";
+import { c, displayCheck, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, resolveHeaded, SECRET_KEY_RE, UsageError } from "./util.mjs";
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
-const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.js");
+const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.mjs");
 const SKILL_DIR = path.join(PKG_ROOT, "skills", "qa-assist");
 /** Files owned by qa-assist (refreshed by `update`); everything else in qa-assist/ belongs to the repo. */
-const MANAGED = ["AGENTS.md", "lib/qa.js", "flows/_template.md"];
+const MANAGED = ["AGENTS.md", "lib/qa.mjs", "flows/_template.md"];
 
 // ---------------------------------------------------------------- init
 
@@ -20,7 +21,7 @@ export function cmdInit(argv) {
   if (args.help)
     return console.log(`qa-assist init [--dir <repo root>] [--force] [--link-agents]
 
-Creates <repo>/qa-assist/ (config, agent instructions, k6 runtime, flow template).
+Creates <repo>/qa-assist/ (config, agent instructions, flow runtime, flow template).
 --force        overwrite existing files
 --link-agents  add a one-line pointer to qa-assist/AGENTS.md in the repo's AGENTS.md / CLAUDE.md`), 0;
   const root = path.resolve(args.dir ?? git(["rev-parse", "--show-toplevel"], process.cwd()) ?? process.cwd());
@@ -33,12 +34,12 @@ Creates <repo>/qa-assist/ (config, agent instructions, k6 runtime, flow template
     created.push(shown);
     return true;
   });
-  const lib = path.join(qaDir, "lib", "qa.js");
+  const lib = path.join(qaDir, "lib", "qa.mjs");
   if (!existsSync(lib) || args.force) {
     mkdirSync(path.dirname(lib), { recursive: true });
     copyFileSync(RUNTIME, lib);
-    created.push("lib/qa.js");
-  } else kept.push("lib/qa.js");
+    created.push("lib/qa.mjs");
+  } else kept.push("lib/qa.mjs");
   writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
   // Record how the agent should call the CLI: the installed launcher sets QA_ASSIST_CLI=qa-assist.
   const cfgPath = path.join(qaDir, "qa.config.json");
@@ -99,7 +100,7 @@ export function cmdUpdate(argv) {
   const qaDir = findQaDir();
   const old = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : "?";
   for (const rel of MANAGED) {
-    const src = rel === "lib/qa.js" ? RUNTIME : path.join(TEMPLATE_DIR, rel);
+    const src = rel === "lib/qa.mjs" ? RUNTIME : path.join(TEMPLATE_DIR, rel);
     mkdirSync(path.dirname(path.join(qaDir, rel)), { recursive: true });
     copyFileSync(src, path.join(qaDir, rel));
     console.log(`  ↻ ${rel}`);
@@ -120,7 +121,7 @@ export function cmdUpgrade(argv) {
   }
   execFileSync("git", ["-C", PKG_ROOT, "pull", "--ff-only"], { stdio: "inherit" });
   const v = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).version;
-  console.log(`${c.green("✓")} qa-assist ${v} in ${PKG_ROOT}; run \`qa-assist update\` in each repo to refresh lib/qa.js and AGENTS.md`);
+  console.log(`${c.green("✓")} qa-assist ${v} in ${PKG_ROOT}; run \`qa-assist update\` in each repo to refresh lib/qa.mjs and AGENTS.md`);
   return 0;
 }
 
@@ -192,7 +193,7 @@ inside it. Helper steps the spec doesn't describe start with "setup:" or "0.". F
 
 export async function cmdDoctor(argv) {
   const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log("qa-assist doctor\n\nCheck k6, a Chromium browser, the config, .env.qa key names (never values), the app and the flows."), 0;
+  if (args.help) return console.log("qa-assist doctor\n\nCheck Playwright, a Chromium browser, the config, .env.qa key names (never values), the app and the flows."), 0;
   let bad = 0;
   const ok = (m) => console.log(`${c.green("✓")} ${m}`);
   const warn = (m) => console.log(`${c.yellow("!")} ${m}`);
@@ -200,11 +201,7 @@ export async function cmdDoctor(argv) {
 
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   nodeMajor >= 20 ? ok(`node ${process.versions.node}`) : fail(`node ${process.versions.node}: need >= 20`);
-  if (which("k6")) {
-    const v = execFileSync("k6", ["version"], { encoding: "utf8" }).split("\n")[0].trim();
-    const major = Number(/v(\d+)\./.exec(v)?.[1] ?? 0);
-    major >= 1 ? ok(v) : fail(`${v}: need k6 >= 1.0 (k6/browser)`);
-  } else fail("k6 not found: https://grafana.com/docs/k6/latest/set-up/install-k6/");
+  ok(engineVersion());
 
   const qaDir = findQaDir(process.cwd(), { required: false });
   if (!qaDir) {
@@ -219,8 +216,12 @@ export async function cmdDoctor(argv) {
     fail(e.message);
     return 1;
   }
-  const browser = findBrowser(config);
-  browser ? ok(`browser ${browser}`) : fail("no Chrome/Chromium found: install one or set browser.executablePath in qa.config.json");
+  try {
+    const browser = await resolveBrowser(config);
+    ok(`browser ${browser.path ?? (await playwrightChromium())} (${browser.from})`);
+  } catch (e) {
+    fail(e.message);
+  }
 
   const ver = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : null;
   ver === PKG.version ? ok(`runtime lib ${ver}`) : warn(`qa-assist/lib is from ${ver ?? "an unknown version"}, CLI is ${PKG.version}: run \`qa-assist update\``);
@@ -258,7 +259,7 @@ export async function cmdDoctor(argv) {
   for (const f of flows) {
     const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
     if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
-    else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}.k6.js)`);
+    else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}${SCRIPT_EXT})`);
     else if (f.state === "drift") warn(`flow ${f.id}: script drift (its steps don't match the spec's: \`qa-assist flows\` lists why)`);
     else if (f.state !== "ok") warn(`flow ${f.id}: script ${f.state}`);
     if (missing.length) warn(`flow ${f.id}: needs ${missing.join(", ")} in .env.qa (it will skip)`);

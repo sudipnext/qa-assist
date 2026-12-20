@@ -1,5 +1,5 @@
-// Live watch with a fake k6 (test/fixtures/fake-k6/k6) that writes its JSON log slowly: events
-// reach live.jsonl while k6 still runs, `watch` exit codes, `stop` marks a flow stopped.
+// Live watch with real flow scripts under the Playwright harness, slowed down with page.waitForTimeout:
+// events reach live.jsonl while the flow still runs, `watch` exit codes, `stop` marks a flow stopped.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -9,16 +9,48 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pidAlive } from "../src/live.mjs";
+import { playwrightChromium } from "../src/run.mjs";
+import { findBrowser } from "../src/util.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qa-assist.mjs");
-const FAKE_K6 = path.join(here, "fixtures", "fake-k6");
+const RUNTIME = path.join(here, "..", "runtime", "qa.mjs");
 const posix = process.platform !== "win32";
+const noBrowser = !((await playwrightChromium()) || findBrowser({})) && "no Chromium installed";
+const skip = (!posix && "posix only") || noBrowser;
+
+/**
+ * A real flow script from a small plan:
+ *   steps    [{ name, delay = 100 }]  step "N. name" waits `delay` ms in the page (the spec lists the same steps)
+ *   note     text for a note event ($QA_PASSWORD is replaced with the real value, to test scrubbing)
+ *   hold     file to wait for before the flow ends
+ *   hang     true: never end (until stopped)
+ *   browser  file to write the pid of the flow's Chromium into
+ *   echo     env names to report back as a note `env NAME=value` (checks --env reaches the script)
+ */
+const specList = (plan) => (plan.steps ?? []).map((st, i) => `${i + 1}. ${st.name}\n`).join("");
+
+function flowScript(id, plan) {
+  return `import { execFileSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { flow, step, note, env } from "../lib/qa.mjs";
+const plan = ${JSON.stringify(plan)};
+export default flow(${JSON.stringify(id)}, async ({ page }) => {
+  // The browser is a child of the harness (this process), in its process group.
+  if (plan.browser) writeFileSync(plan.browser, execFileSync("pgrep", ["-P", String(process.pid)], { encoding: "utf8" }).split("\\n")[0]);
+  note(\`fail-fast=\${env.get("QA_FAIL_FAST", "0")}\`);
+  for (const k of plan.echo ?? []) note(\`env \${k}=\${env.get(k, "")}\`);
+  if (plan.note) note(plan.note.replace("$QA_PASSWORD", env.get("QA_PASSWORD", "")));
+${(plan.steps ?? []).map((st, i) => `  await step(${JSON.stringify(`${i + 1}. ${st.name}`)}, async () => {\n    await page.waitForTimeout(${st.delay ?? 100});\n  });\n`).join("")}  if (plan.hang) for (;;) await page.waitForTimeout(1000);
+  if (plan.hold) while (!existsSync(plan.hold)) await page.waitForTimeout(50);
+});
+`;
+}
 
 function cli(repo, args) {
   const child = spawn(process.execPath, [CLI, ...args], {
     cwd: repo,
-    env: { ...process.env, PATH: `${FAKE_K6}${path.delimiter}${process.env.PATH}`, NO_COLOR: "1", QA_HEADED: "" },
+    env: { ...process.env, NO_COLOR: "1", QA_HEADED: "" },
   });
   const p = { child, out: "" };
   child.stdout.on("data", (d) => (p.out += d));
@@ -57,8 +89,8 @@ async function setup(flows) {
   writeFileSync(path.join(qaDir, ".env.qa"), "QA_USER=qa@example.test\nQA_PASSWORD=correct-horse-battery\n");
   mkdirSync(path.join(qaDir, "scripts"), { recursive: true });
   for (const [id, { after = [], ...plan }] of Object.entries(flows)) {
-    writeFileSync(path.join(qaDir, "flows", `${id}.md`), `---\nid: ${id}\ntitle: ${id}\nafter: [${after.join(", ")}]\n---\n## Steps\n1. x\n`);
-    writeFileSync(path.join(qaDir, "scripts", `${id}.k6.js`), `// FAKE ${JSON.stringify(plan)}\nexport default async function () { await step("1. x", async () => {}); }\n`);
+    writeFileSync(path.join(qaDir, "flows", `${id}.md`), `---\nid: ${id}\ntitle: ${id}\nafter: [${after.join(", ")}]\n---\n## Steps\n${specList(plan)}`);
+    writeFileSync(path.join(qaDir, "scripts", `${id}.flow.mjs`), flowScript(id, plan));
   }
   assert.equal((await run(repo, "stamp", "--all")).code, 0);
   const latest = () => {
@@ -71,7 +103,7 @@ async function setup(flows) {
   return { repo, qaDir, latest, close: () => server.close() };
 }
 
-test("live: steps reach live.jsonl, live.md and stdout while k6 runs; watch exit codes", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+test("live: steps reach live.jsonl, live.md and stdout while the flow runs; watch exit codes", { skip, timeout: 90_000 }, async () => {
   const hold = path.join(os.tmpdir(), `qa-assist-hold-${process.pid}-${Date.now()}`);
   const t = await setup({ slow: { steps: [{ name: "open", delay: 150 }, { name: "save", delay: 150 }], note: "password is $QA_PASSWORD", hold } });
   try {
@@ -80,24 +112,24 @@ test("live: steps reach live.jsonl, live.md and stdout while k6 runs; watch exit
       const d = t.latest();
       return d && events(d).filter((e) => e.type === "step-end").length === 2 && d;
     }, "two step-end events");
-    // k6 is still running (waiting for `hold`), and results.json doesn't exist yet.
-    const k6 = JSON.parse(read(path.join(runDir, "k6.pid")));
-    assert.equal(k6.flow, "slow");
-    assert.ok(pidAlive(k6.pid));
+    // The harness is still running (waiting for `hold`), and results.json doesn't exist yet.
+    const running = JSON.parse(read(path.join(runDir, "flow.pid")));
+    assert.equal(running.flow, "slow");
+    assert.ok(pidAlive(running.pid));
     assert.ok(!existsSync(path.join(runDir, "results.json")));
-    await waitFor(() => r.out.includes("✓ 02 save"), "stdout step line");
-    assert.match(r.out, /▶ slow\n {2}✓ 01 open \d+\.\ds\n {2}✓ 02 save/);
+    await waitFor(() => r.out.includes("✓ 02 2. save"), "stdout step line");
+    assert.match(r.out, /▶ slow\n {2}✓ 01 1\. open \d+\.\ds\n {2}✓ 02 2\. save/);
     const ev = events(runDir);
     assert.deepEqual(ev.filter((e) => e.type.startsWith("step")).map((e) => `${e.type}:${e.index}`), ["step-start:1", "step-end:1", "step-start:2", "step-end:2"]);
-    assert.ok(ev.some((e) => e.type === "note" && e.text === "fail-fast=1"), "--fail-fast reaches k6 as QA_FAIL_FAST=1");
+    assert.ok(ev.some((e) => e.type === "note" && e.text === "fail-fast=1"), "--fail-fast reaches the script as QA_FAIL_FAST=1");
     const raw = read(path.join(runDir, "live.jsonl"));
     assert.ok(!raw.includes("correct-horse-battery"), "secret in live.jsonl");
     assert.ok(raw.includes("password is [REDACTED]"));
     const md = read(path.join(runDir, "live.md"));
     assert.match(md, /Status: \*\*running\*\*/);
     assert.match(md, /Flow: slow \(1\/1\)/);
-    assert.match(md, /Step: 02 save passed/);
-    assert.ok(md.includes(`Newest screenshot: ${path.join(runDir, "screens/slow/02-save.jpg")}`));
+    assert.match(md, /Step: 02 2\. save passed/);
+    assert.ok(md.includes(`Newest screenshot: ${path.join(runDir, "screens/slow/02-2-save.jpg")}`));
 
     const still = await run(t.repo, "watch", "latest");
     assert.equal(still.code, 1, still.out);
@@ -112,7 +144,7 @@ test("live: steps reach live.jsonl, live.md and stdout while k6 runs; watch exit
     assert.match(follow.out, /GATE PASSED {2}1 passed/);
     assert.equal((await run(t.repo, "watch", runDir)).code, 0);
     assert.match(read(path.join(runDir, "live.md")), /finished · gate passed/);
-    for (const f of ["k6.pid", "runner.pid", "stop.json"]) assert.ok(!existsSync(path.join(runDir, f)), f);
+    for (const f of ["flow.pid", "runner.pid", "stop.json"]) assert.ok(!existsSync(path.join(runDir, f)), f);
     const results = JSON.parse(read(path.join(runDir, "results.json")));
     assert.equal(results.run.flags.failFast, true);
   } finally {
@@ -120,7 +152,7 @@ test("live: steps reach live.jsonl, live.md and stdout while k6 runs; watch exit
   }
 });
 
-test("stop: the running flow is stopped (not failed), its dependents skipped, its browser gone", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+test("stop: the running flow is stopped (not failed), its dependents skipped, its browser gone", { skip, timeout: 90_000 }, async () => {
   const browserPid = path.join(os.tmpdir(), `qa-assist-browser-${process.pid}-${Date.now()}`);
   const t = await setup({
     hang: { steps: [{ name: "one", delay: 50 }], hang: true, browser: browserPid },
@@ -164,13 +196,13 @@ test("stop: the running flow is stopped (not failed), its dependents skipped, it
   }
 });
 
-test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fails the gate; one --only flow still runs; timings", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fails the gate; one --only flow still runs; timings", { skip, timeout: 120_000 }, async () => {
   const t = await setup({ a: { steps: [{ name: "one" }] }, b: { steps: [{ name: "two" }] } });
   try {
     appendFileSync(path.join(t.qaDir, "flows", "b.md"), "\nchanged after the stamp\n"); // b: stale
     writeFileSync(path.join(t.qaDir, "flows", "c.md"), "---\nid: c\n---\n## Steps\n1. x\n"); // c: missing-script
     writeFileSync(path.join(t.qaDir, "flows", "d.md"), "---\nid: d\n---\n## Steps\n1. x\n"); // d: unstamped
-    writeFileSync(path.join(t.qaDir, "scripts", "d.k6.js"), `// FAKE ${JSON.stringify({ steps: [{ name: "x" }] })}\nexport default async function () { await step("1. x", async () => {}); }\n`);
+    writeFileSync(path.join(t.qaDir, "scripts", "d.flow.mjs"), flowScript("d", { steps: [{ name: "x" }] }));
     assert.match((await run(t.repo, "flows")).out, /d\s+unstamped/);
 
     // A QA run goes ahead with the built flows and skips the rest; exit 0 since nothing really failed.
@@ -226,7 +258,7 @@ test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fai
     // Built again: a frozen run, with the script hashes and wall-clock times.
     rmSync(path.join(t.qaDir, "flows", "c.md"));
     rmSync(path.join(t.qaDir, "flows", "d.md"));
-    rmSync(path.join(t.qaDir, "scripts", "d.k6.js"));
+    rmSync(path.join(t.qaDir, "scripts", "d.flow.mjs"));
     assert.equal((await run(t.repo, "stamp", "b")).code, 0);
     const full = await run(t.repo, "run", "--skip-start");
     assert.equal(full.code, 0, full.out);
@@ -235,7 +267,7 @@ test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fai
     assert.equal(r.run.frozen, true);
     assert.deepEqual(r.run.changedDuringRun, []);
     assert.match(r.run.scripts.a.script.hash, /^[0-9a-f]{12}$/);
-    assert.equal(r.run.scripts.a.script.file, path.join("scripts", "a.k6.js"));
+    assert.equal(r.run.scripts.a.script.file, path.join("scripts", "a.flow.mjs"));
     assert.equal(r.run.scripts.b.spec.file, path.join("flows", "b.md"));
     assert.ok(r.run.timing.totalMs >= r.run.timing.flows.reduce((n, f) => n + f.ms, 0));
     assert.deepEqual(r.run.timing.flows.map((f) => f.id), ["a", "b"]);
@@ -252,7 +284,7 @@ test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fai
   }
 });
 
-test("--env: passed to k6 and recorded; secret-looking and reserved keys refused; QA_REUSE_* only for one --only flow, never frozen", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+test("--env: passed to the script and recorded; secret-looking and reserved keys refused; QA_REUSE_* only for one --only flow, never frozen", { skip, timeout: 90_000 }, async () => {
   const t = await setup({ a: { steps: [{ name: "one" }], echo: ["QA_REUSE_DECK", "DECK_SIZE"] }, b: { steps: [{ name: "two" }] } });
   try {
     const refused = async (args, re) => {
@@ -262,8 +294,8 @@ test("--env: passed to k6 and recorded; secret-looking and reserved keys refused
     };
     await refused(["--only", "a", "--env", "OPENAI_API_KEY=sk-123"], /--env OPENAI_API_KEY: looks like a secret.*\.env\.qa/);
     for (const k of ["ADMIN_PASSWORD", "GH_TOKEN", "CLIENT_SECRET"]) await refused(["--only", "a", "--env", `${k}=x`], /looks like a secret/);
-    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: set by qa-assist or k6 itself/);
-    await refused(["--only", "a", "--env", "K6_BROWSER_HEADLESS=false"], /set by qa-assist or k6 itself/);
+    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: set by qa-assist itself/);
+    await refused(["--only", "a", "--env", "QA_BROWSER_PATH=/bin/false"], /set by qa-assist itself/);
     await refused(["--only", "a", "--env", "no-equals"], /expected KEY=VALUE/);
     // A QA run (no --only, or several ids) never takes a reuse switch.
     await refused(["--env", "QA_REUSE_DECK=d1"], /--env QA_REUSE_DECK: a reuse switch is for building one flow \(--only <id>\)/);
@@ -277,7 +309,7 @@ test("--env: passed to k6 and recorded; secret-looking and reserved keys refused
     assert.deepEqual(res.run.env, { DECK_SIZE: "3" });
     assert.equal(res.run.reuse, false);
     assert.equal(res.run.frozen, true);
-    assert.ok(events(t.latest()).some((e) => e.type === "note" && e.text === "env DECK_SIZE=3"), "--env reaches k6");
+    assert.ok(events(t.latest()).some((e) => e.type === "note" && e.text === "env DECK_SIZE=3"), "--env reaches the script");
 
     // Build run with a reuse switch: label everywhere, never frozen, values kept whole (commas, =).
     r = await run(t.repo, "run", "--skip-start", "--only", "a", "--env", "QA_REUSE_DECK=d1", "--env=DECK_SIZE=3,4=x");
@@ -305,7 +337,7 @@ test("--env: passed to k6 and recorded; secret-looking and reserved keys refused
   }
 });
 
-test("frozen scripts: a script edited during the run marks it not frozen", { skip: !posix && "posix only", timeout: 60_000 }, async () => {
+test("frozen scripts: a script edited during the run marks it not frozen", { skip, timeout: 90_000 }, async () => {
   const hold = path.join(os.tmpdir(), `qa-assist-hold-${process.pid}-${Date.now()}`);
   const t = await setup({ edit: { steps: [{ name: "one" }], hold }, other: { steps: [{ name: "two" }] } });
   try {
@@ -314,18 +346,18 @@ test("frozen scripts: a script edited during the run marks it not frozen", { ski
       const d = t.latest();
       return d && events(d).some((e) => e.type === "step-end" && e.flow === "edit");
     }, "edit's first step");
-    appendFileSync(path.join(t.qaDir, "scripts", "edit.k6.js"), "// fixed mid-run\n");
+    appendFileSync(path.join(t.qaDir, "scripts", "edit.flow.mjs"), "// fixed mid-run\n");
     writeFileSync(hold, "");
     assert.equal(await r.done, 0, r.out);
-    assert.match(r.out, /warning: scripts changed during the run: scripts\/edit\.k6\.js/);
+    assert.match(r.out, /warning: scripts changed during the run: scripts\/edit\.flow\.mjs/);
     const results = JSON.parse(read(path.join(t.latest(), "results.json")));
     assert.equal(results.run.frozen, false);
-    assert.deepEqual(results.run.changedDuringRun, [path.join("scripts", "edit.k6.js")]);
+    assert.deepEqual(results.run.changedDuringRun, [path.join("scripts", "edit.flow.mjs")]);
     assert.deepEqual(results.run.unbuilt, []);
-    assert.match(read(path.join(t.latest(), "summary.md")), /\*\*Warning:\*\* scripts changed during the run: scripts\/edit\.k6\.js/);
+    assert.match(read(path.join(t.latest(), "summary.md")), /\*\*Warning:\*\* scripts changed during the run: scripts\/edit\.flow\.mjs/);
     assert.ok(read(path.join(t.latest(), "report.html")).includes("Scripts changed during the run"));
     const rep = await run(t.repo, "report");
-    assert.match(rep.out, /warning: scripts changed during the run: scripts\/edit\.k6\.js/);
+    assert.match(rep.out, /warning: scripts changed during the run: scripts\/edit\.flow\.mjs/);
   } finally {
     t.close();
   }

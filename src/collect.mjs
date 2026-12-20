@@ -1,4 +1,4 @@
-// Turn raw flow results (k6 events) into the run dir's machine outputs:
+// Turn raw flow results (harness events) into the run dir's machine outputs:
 //   results.json  facts for the agent and the report (schema below is a contract; don't rename fields)
 //   summary.md    short human/agent overview
 //   review.md     the agent's judging worksheet (one entry per step)
@@ -93,8 +93,9 @@ function shapeFlow(r, runDir, ignoreRequests) {
     trace: traceRows(r.specSteps ?? [], steps, r.status),
     errorScreenshot: flowErrorShot,
     artifacts: r.artifacts,
-    k6: r.k6,
-    load: r.load,
+    // Playwright trace of a failed flow (or one with failed steps): `npx playwright show-trace <run>/<traceZip>`.
+    traceZip: r.traceZip,
+    harness: r.harness,
   };
 }
 
@@ -190,7 +191,7 @@ function summaryMd(r) {
   L.push(run.reuse ? `# Build run (reused state) ${run.id}` : `# QA run ${run.id}`);
   L.push("");
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
-  L.push(`- Mode: ${run.mode} · base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.k6 ?? "k6 ?"}`);
+  L.push(`- Base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.engine ?? "playwright"}`);
   L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gateCounts(gate)}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
   if (Object.keys(run.env ?? {}).length) L.push(`- Env (--env): ${Object.entries(run.env).map(([k, v]) => `\`${k}=${v}\``).join(" ")}`);
@@ -226,15 +227,6 @@ function summaryMd(r) {
     L.push("", "## Console errors");
     for (const m of r.console.slice(0, 20)) L.push(`- ×${m.count} \`${m.text.replace(/`/g, "'")}\` (${m.where.join(", ")})`);
   }
-  const loads = r.flows.filter((f) => f.load);
-  if (loads.length) {
-    L.push("", "## Load", "", "| Flow | VUs | Iterations | LCP p75 | CLS p75 | INP p75 | Checks |", "|---|---|---|---|---|---|---|");
-    const v = (x, unit = "ms") => (x == null ? "–" : unit === "ms" ? `${Math.round(x)} ms` : x.toFixed(3));
-    for (const f of loads) {
-      const l = f.load ?? {};
-      L.push(`| ${f.id} | ${l.vus ?? "–"} | ${l.iterations ?? "–"} | ${v(l.LCP?.p75)} | ${v(l.CLS?.p75, "")} | ${v(l.INP?.p75)} | ${l.checks ? `${Math.round(l.checks.rate * 100)}%` : "–"} |`);
-    }
-  }
   const nb = notBuiltLine(run);
   if (nb) L.push("", nb);
   L.push("");
@@ -266,6 +258,7 @@ function reviewMd(r) {
     L.push("", `## ${f.id}: ${f.title}  (${f.status}${f.error ? `: ${f.error.split("\n")[0].slice(0, 200)}` : ""})`);
     if (f.spec) L.push(`Spec: \`qa-assist/${f.spec}\` · script: ${f.script ? `\`qa-assist/${f.script}\`` : "none"}${f.scriptState !== "ok" ? ` · script ${f.scriptState}` : ""}`);
     if (f.errorScreenshot) L.push(`Flow error screenshot: \`${f.errorScreenshot}\``);
+    if (f.traceZip) L.push(`Playwright trace: \`${f.traceZip}\` (open it with \`npx playwright show-trace ${f.traceZip}\` from the run dir)`);
     if (f.trace?.length && f.status !== "skipped") L.push("", ...traceTable(f));
     for (const s of f.steps) {
       const sp = typeof s.specStep === "number" ? f.trace?.find((t) => t.spec === s.specStep) : null;
@@ -283,7 +276,7 @@ function reviewMd(r) {
       if (s.failedRequests.length) L.push(`- failed requests (${s.failedRequests.length}): ${s.failedRequests.slice(0, 5).map((q) => `${q.method} ${q.url.replace(/\?.*$/, "")} → ${q.status || q.error}`).join("; ")}`);
       for (const n of s.notes) L.push(`- note: ${n}`);
     }
-    for (const a of f.artifacts ?? []) L.push(`- artifact ${a.name}: ${a.path ? `\`${a.path}\` (${a.bytes} bytes${a.contentType ? `, ${a.contentType}` : ""})` : `download failed: ${a.error}`}`);
+    for (const a of f.artifacts ?? []) L.push(`- artifact ${a.name}: ${a.path ? `\`${a.path}\` (${a.bytes} bytes${a.contentType ? `, ${a.contentType}` : ""})` : `failed: ${a.error}`}`);
   }
   if (r.notRun.length) {
     L.push("", "## Not run (write or refresh these scripts)");

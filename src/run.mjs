@@ -1,15 +1,19 @@
-// `qa-assist run`: boot the app, run every selected k6 script, collect evidence into a run dir.
-import { spawn, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, lstatSync, readlinkSync } from "node:fs";
-import os from "node:os";
+// `qa-assist run`: boot the app, run every selected flow script under the Playwright harness
+// (src/harness.mjs, one process per flow), collect evidence into a run dir.
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync, lstatSync, readlinkSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
 import { afterBlocker, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
 import { gateCounts, notBuiltLine, reuseSwitches, timingLine } from "./report.mjs";
-import { clearK6Pid, clearRunFiles, flowLine, killTree, lineTail, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeK6Pid } from "./live.mjs";
-import { scrubDir, scrubText } from "./scrub.mjs";
-import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, resolveHeaded, secretValues, sha12, stamp, UsageError, which } from "./util.mjs";
+import { clearFlowPid, clearRunFiles, flowLine, killTree, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeFlowPid } from "./live.mjs";
+import { scrubDir, scrubText, scrubZip } from "./scrub.mjs";
+import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, resolveHeaded, secretValues, sha12, stamp, UsageError } from "./util.mjs";
+
+const HARNESS = path.join(PKG_ROOT, "src", "harness.mjs");
+const require_ = createRequire(import.meta.url);
 
 export const RUN_HELP = `qa-assist run [options]
 
@@ -17,19 +21,15 @@ export const RUN_HELP = `qa-assist run [options]
   --tag <tags>        only flows with one of these tags
   --headed            show the browser for this run
   --headless          hide the browser for this run
-                      (default: QA_HEADED in the env or .env.qa, else qa.config.json browser.headed;
-                      --load is always headless)
+                      (default: QA_HEADED in the env or .env.qa, else qa.config.json browser.headed)
   --skip-start        don't start the app; fail if it isn't up
   --keep-app          leave the app running if qa-assist started it
   --fail-fast         end each flow at its first failed step (soft steps too)
   --strict            unbuilt flows fail the gate instead of being skipped (for CI)
-  --env KEY=VALUE     an extra env var for the k6 scripts, repeatable (ids, not secrets: keys with
+  --env KEY=VALUE     an extra env var for the flow scripts, repeatable (ids, not secrets: keys with
                       KEY, TOKEN, SECRET or PASSWORD in the name are refused; secrets go in .env.qa).
                       QA_REUSE_<THING>=<id> is a build-only reuse switch: needs --only <one id>,
                       and the run is a \`build run (reused state)\`, never frozen
-  --load              run the flows as a load test (no per-step screenshots)
-  --vus <n>           load: virtual users (default qa.config.json load.vus)
-  --duration <d>      load: e.g. 30s, 2m (default load.duration)
 
 Building scripts and running QA are separate. A QA run (no --only, or several --only ids) runs
 the built scripts (\`ok\` in \`qa-assist flows\`) and skips the rest: missing-script, unstamped,
@@ -53,14 +53,13 @@ Exit: 0 all scripted checks passed (skipped unbuilt flows don't count), 1 a chec
 was stopped, or (--strict) a flow isn't built, 2 usage/config, 3 app not reachable.`;
 
 export async function cmdRun(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", env: "multi", load: "bool", vus: "string", duration: "string", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", env: "multi", help: "bool" });
   if (args.help) return console.log(RUN_HELP), 0;
   if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
   const extraEnv = parseExtraEnv(args.env ?? [], { only: args.only });
   const qaDir = findQaDir();
   const repoDir = path.dirname(qaDir);
   const config = loadConfig(qaDir);
-  if (!which("k6")) throw new UsageError("k6 not found on PATH (https://grafana.com/docs/k6/latest/set-up/install-k6/)");
 
   const allFlows = orderFlows(listFlows(qaDir));
   const selected = selectFlows(allFlows, { only: args.only, tag: args.tag });
@@ -74,21 +73,21 @@ export async function cmdRun(argv) {
   const notRun = skipUnbuilt ? [] : wanted.filter((f) => !flows.includes(f)).map((f) => ({ id: f.id, title: f.title, reason: f.state }));
   if (!flows.length) {
     const missing = notRun.filter((f) => f.reason === "missing-script").map((f) => f.id);
-    throw new UsageError(missing.length ? `no scripts to run; flows without a script: ${missing.join(", ")} (write qa-assist/scripts/<id>.k6.js)` : "no flows selected");
+    throw new UsageError(missing.length ? `no scripts to run; flows without a script: ${missing.join(", ")} (write qa-assist/scripts/<id>.flow.mjs)` : "no flows selected");
   }
 
   for (const f of flows) if (f.restart === "before") restartPlan(config, f.id); // config error: exit 2 before anything runs
   const envFile = parseEnvFile(path.join(qaDir, ".env.qa"));
   const secrets = secretValues(envFile, config);
-  const mode = args.load ? "load" : "functional";
-  const headed = resolveHeaded({ mode, args, config, envFile });
+  const headed = resolveHeaded({ args, config, envFile });
   const display = headed ? displayCheck({ env: { ...process.env, ...envFile } }) : null;
   if (display && !display.ok) console.log(c.yellow(`warning: ${display.message}; ${display.fix}`));
+  const browser = await resolveBrowser(config); // usage error (exit 2) before any run dir exists
   const sha = git(["rev-parse", "--short", "HEAD"], repoDir);
-  const runId = `${stamp()}-${sha ?? "nogit"}${args.load ? "-load" : ""}`;
+  const runId = `${stamp()}-${sha ?? "nogit"}`;
   const reportsDir = path.join(qaDir, "reports");
   const runDir = path.join(reportsDir, "runs", runId);
-  mkdirSync(path.join(runDir, "k6"), { recursive: true });
+  mkdirSync(path.join(runDir, "logs"), { recursive: true });
   // live.jsonl exists before `latest` points here, so `qa-assist watch latest` never sees a half-made run.
   const live = new LiveLog(runDir, { runId, secrets, total: flows.length });
   const previousRun = readLatest(reportsDir);
@@ -102,28 +101,28 @@ export async function cmdRun(argv) {
     branch: git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir),
     sha: git(["rev-parse", "HEAD"], repoDir),
     dirty: git(["status", "--porcelain"], repoDir) ? true : sha ? false : null,
-    mode,
     baseUrl: config.app.baseUrl,
     tool: PKG.version,
-    k6: k6Version(),
+    engine: engineVersion(),
+    browser: browser.path ?? "playwright chromium",
     previousRun,
     restarts: [],
-    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, load: !!args.load, failFast: !!args["fail-fast"], strict: !!args.strict, vus: args.vus ?? null, duration: args.duration ?? null },
+    flags: { only: args.only ?? null, tag: args.tag ?? null, headed, failFast: !!args["fail-fast"], strict: !!args.strict },
     // The scripts and flow specs this run used (sha256, 12 hex), checked again when it ends.
     scripts: hashFlows(wanted, qaDir),
     // Selected flows that weren't built; `skipped: false` only for a single `--only` flow run while building.
     unbuilt: unbuilt.map((f) => ({ id: f.id, state: f.state, skipped: skipUnbuilt })),
     // The ids a QA run skipped because their script isn't built (the report's "Not built" line).
     notBuilt: skipUnbuilt ? unbuilt.map((f) => f.id) : [],
-    // --env KEY=VALUE pairs passed to k6 (ids, never secrets), and whether one is a QA_REUSE_* build switch.
+    // --env KEY=VALUE pairs passed to the scripts (ids, never secrets), and whether one is a QA_REUSE_* build switch.
     env: extraEnv,
     reuse: Object.keys(extraEnv).some(isReuseKey),
   };
   console.log(`run dir: ${runDir}`);
   if (run.reuse) console.log(c.yellow(`build run (reused state): ${reuseSwitches(run)}; not a QA result`));
   const onSignal = (sig) => {
-    // k6 runs in its own process group (so `qa-assist stop` can end it with its browser); take it down with us.
-    if (currentK6) killTree(currentK6, "SIGTERM");
+    // The harness runs in its own process group (so `qa-assist stop` can end it with its browser); take it down with us.
+    if (currentFlow) killTree(currentFlow, "SIGTERM");
     process.exit(sig === "SIGINT" ? 130 : 143);
   };
   process.on("SIGINT", onSignal);
@@ -143,7 +142,6 @@ export async function cmdRun(argv) {
     const appStarted = Date.now();
     app = await ensureApp(config, qaDir, runDir, { skipStart: args["skip-start"] });
     appStartMs = Date.now() - appStarted;
-    const browserPath = findBrowser(config);
     const outcomes = new Map(notRun.map((n) => [n.id, `not run: ${n.reason}`]));
     for (const [i, f] of flows.entries()) {
       live.flowBegin(f, i + 1);
@@ -156,7 +154,7 @@ export async function cmdRun(argv) {
         console.log(c.dim(`${line} with ${r.how}`));
       }
       console.log(`${c.dim("▶")} ${f.id}`);
-      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, extraEnv, mode, args, browserPath, headed, display, live });
+      const r = blocked ? skippedResult(f, blocked, qaDir) : await runFlow(f, { qaDir, runDir, config, envFile, extraEnv, secrets, browserPath: browser.path, headed, display, failFast: !!args["fail-fast"], live });
       results.push(r);
       outcomes.set(f.id, r.status);
       live.flowResult(r);
@@ -199,11 +197,11 @@ export async function cmdRun(argv) {
   return out.gate.status === "passed" ? 0 : 1;
 }
 
-let currentK6 = null; // pid of the k6 running now, for the signal handler
+let currentFlow = null; // pid of the harness running now, for the signal handler
 
 const SECRET_KEY = /KEY|TOKEN|SECRET|PASSWORD/i;
-// Set by the runner itself (QA_RUN_DIR, QA_FLOW_ID, …) or k6's own settings: not overridable with --env.
-const RESERVED_KEY = /^(QA_(?!REUSE_)|K6_)/;
+// Set by the runner itself (QA_RUN_DIR, QA_FLOW_ID, QA_BROWSER_PATH, …): not overridable with --env.
+const RESERVED_KEY = /^QA_(?!REUSE_)/;
 export const isReuseKey = (k) => k.startsWith("QA_REUSE_");
 /** Build iteration: exactly one flow named with --only. Anything else is a QA run. */
 export const isBuildRun = (only) => only?.length === 1;
@@ -216,7 +214,7 @@ export function parseExtraEnv(pairs, { only } = {}) {
     if (!m) throw new UsageError(`--env ${p}: expected KEY=VALUE`);
     const [, k, v] = m;
     if (SECRET_KEY.test(k)) throw new UsageError(`--env ${k}: looks like a secret (KEY, TOKEN, SECRET or PASSWORD in the name); it would be recorded in results.json. Put secrets in qa-assist/.env.qa`);
-    if (RESERVED_KEY.test(k)) throw new UsageError(`--env ${k}: set by qa-assist or k6 itself; use the run flags instead`);
+    if (RESERVED_KEY.test(k)) throw new UsageError(`--env ${k}: set by qa-assist itself; use the run flags instead`);
     out[k] = v;
   }
   const reuse = Object.keys(out).filter(isReuseKey);
@@ -225,17 +223,7 @@ export function parseExtraEnv(pairs, { only } = {}) {
   return out;
 }
 
-async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, mode, args, browserPath, headed, display, live }) {
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "qa-assist-"));
-  const logFile = path.join(tmp, "k6.json.log");
-  const k6Args = [
-    "run",
-    "--quiet",
-    "--log-format=json",
-    `--log-output=file=${logFile}`,
-    `--summary-export=${path.join(runDir, "k6", `${flow.id}.summary.json`)}`,
-    flow.script,
-  ];
+async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, secrets = [], browserPath, headed, display, failFast, live }) {
   const env = {
     ...process.env,
     ...envFile,
@@ -243,125 +231,80 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, mo
     QA_RUN_DIR: runDir,
     QA_FLOW_ID: flow.id,
     QA_BASE_URL: config.app.baseUrl,
-    QA_MODE: mode,
     QA_FLOW_TIMEOUT: String(flow.timeout ?? config.flowTimeout),
     QA_VIEWPORT_WIDTH: String(config.browser.viewport?.width ?? 1366),
     QA_VIEWPORT_HEIGHT: String(config.browser.viewport?.height ?? 900),
-    K6_BROWSER_HEADLESS: headed ? "false" : "true",
+    QA_HEADED: headed ? "1" : "",
   };
-  if (args["fail-fast"]) env.QA_FAIL_FAST = "1";
+  delete env.QA_BROWSER_PATH;
+  if (browserPath) env.QA_BROWSER_PATH = browserPath;
+  if (failFast) env.QA_FAIL_FAST = "1";
+  else delete env.QA_FAIL_FAST;
   if (headed && display) Object.assign(env, display.env); // e.g. an auto-detected Xwayland XAUTHORITY
   if (config.maskSelectors.length) env.QA_MASK_SELECTORS = config.maskSelectors.join("||");
-  if (mode === "load") {
-    env.QA_VUS = String(args.vus ?? config.load.vus);
-    env.QA_DURATION = String(args.duration ?? config.load.duration);
-  }
-  if (browserPath && !process.env.K6_BROWSER_EXECUTABLE_PATH) env.K6_BROWSER_EXECUTABLE_PATH = browserPath;
-  for (const v of ["K6_CLOUD_TOKEN"]) delete env[v];
 
-  const timeoutMs = durationMs(flow.timeout ?? config.flowTimeout) + 120_000 + (mode === "load" ? durationMs(env.QA_DURATION ?? "1m") : 0);
+  const timeoutMs = durationMs(flow.timeout ?? config.flowTimeout) + 120_000;
   const started = Date.now();
-  // Live: tail k6's JSON log while it runs, so live.jsonl / live.md / stdout show each step as it ends.
-  const tail = lineTail(logFile);
-  const drain = (lines) => {
-    for (const line of lines) {
-      const ev = qaEventFromLogLine(line);
-      if (ev) live.event(ev);
-    }
+  // The harness prints QA_EVENT lines on stdout as they happen; everything else (its own output,
+  // the script's console.log, Playwright's warnings) goes to logs/<flow>.log.
+  const events = [];
+  const noise = [];
+  const onLine = (line, stream) => {
+    const ev = stream === "stdout" ? qaEventFromLogLine(line) : null;
+    if (ev) {
+      events.push(ev);
+      live.event(ev);
+    } else if (line.trim()) noise.push(stream === "stderr" ? `[stderr] ${line}` : line);
   };
-  const { code, output, timedOut } = await new Promise((resolve) => {
-    // Own process group: `qa-assist stop` and timeouts end k6 together with the browser it launched.
-    const child = spawn("k6", k6Args, { cwd: path.dirname(flow.script), env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
-    currentK6 = child.pid;
-    if (child.pid) writeK6Pid(runDir, child.pid, flow.id);
-    let output = "";
-    child.stdout.on("data", (d) => (output += d));
-    child.stderr.on("data", (d) => (output += d));
-    const poll = setInterval(() => drain(tail.poll()), 250);
+  const { code, signal, timedOut } = await new Promise((resolve) => {
+    // Own process group: `qa-assist stop` and timeouts end the harness together with its browser.
+    const child = spawn(process.execPath, [HARNESS, flow.script], { cwd: path.dirname(flow.script), env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+    currentFlow = child.pid;
+    if (child.pid) writeFlowPid(runDir, child.pid, flow.id);
+    const out = lineSplitter((l) => onLine(l, "stdout"));
+    const err = lineSplitter((l) => onLine(l, "stderr"));
+    child.stdout.on("data", out.push);
+    child.stderr.on("data", err.push);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child.pid, "SIGTERM");
       setTimeout(() => killTree(child.pid, "SIGKILL"), 10_000).unref();
     }, timeoutMs);
-    const done = (code) => {
+    let finished = false;
+    const done = (code, signal) => {
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
-      clearInterval(poll);
-      drain(tail.flush());
-      currentK6 = null;
-      clearK6Pid(runDir);
-      resolve({ code, output, timedOut });
+      out.flush();
+      err.flush();
+      currentFlow = null;
+      clearFlowPid(runDir);
+      resolve({ code, signal, timedOut });
     };
     child.on("error", (e) => {
-      output += `\n${e.message}`;
-      done(null);
+      noise.push(`[runner] ${e.message}`);
+      done(null, null);
     });
     child.on("close", done);
   });
   const ms = Date.now() - started;
   const stopped = takeStop(runDir, flow.id);
-
-  // Parse k6's JSON log: QA_EVENT lines are our events; everything else is k6's own logging.
-  const events = [];
-  const k6Lines = [];
-  const raw = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    let rec;
-    try {
-      rec = JSON.parse(line);
-    } catch {
-      k6Lines.push({ level: "info", msg: line });
-      continue;
-    }
-    const msg = String(rec.msg ?? "");
-    if (msg.startsWith("QA_EVENT ")) {
-      try {
-        events.push(JSON.parse(msg.slice(9)));
-        continue;
-      } catch {}
-    }
-    k6Lines.push({ level: rec.level, msg, source: rec.source, time: rec.time });
-  }
-  rmSync(tmp, { recursive: true, force: true });
-
-  // Artifacts: the runner downloads them with the cookies the script passed, then forgets the cookies.
-  const artifacts = [];
-  for (const ev of events.filter((e) => e.type === "artifact")) {
-    const headers = ev.__secretHeaders ?? {};
-    delete ev.__secretHeaders;
-    const rel = path.join("artifacts", flow.id, ev.name);
-    const a = { name: ev.name, step: ev.index, url: ev.url.replace(/\?.*$/, ""), path: rel };
-    try {
-      const res = await fetch(ev.url, { method: ev.method ?? "GET", headers, body: ev.body ? (typeof ev.body === "string" ? ev.body : JSON.stringify(ev.body)) : undefined, signal: AbortSignal.timeout(120_000) });
-      a.status = res.status;
-      a.contentType = res.headers.get("content-type");
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (res.ok) {
-        mkdirSync(path.join(runDir, "artifacts", flow.id), { recursive: true });
-        writeFileSync(path.join(runDir, rel), buf);
-        a.bytes = buf.length;
-      } else {
-        a.error = `HTTP ${res.status}`;
-        delete a.path;
-      }
-    } catch (e) {
-      a.error = e.message;
-      delete a.path;
-    }
-    artifacts.push(a);
-  }
-  for (const e of events) delete e.__secretHeaders;
-
-  // Sanitised logs for humans: k6's own lines plus the events (cookies already removed).
-  writeFileSync(path.join(runDir, "k6", `${flow.id}.events.jsonl`), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
-  writeFileSync(
-    path.join(runDir, "k6", `${flow.id}.log`),
-    k6Lines.map((l) => `${l.time ?? ""} ${l.level ?? ""} ${l.msg}`).join("\n") + (output.trim() ? `\n--- k6 output ---\n${output.trim()}\n` : "\n"),
-  );
-
   const end = events.find((e) => e.type === "flow-end");
-  const k6Errors = k6Lines.filter((l) => l.level === "error" || l.level === "fatal").map((l) => l.msg).slice(0, 20);
+  const traceZip = keepTrace(runDir, end?.trace, secrets, noise);
+
+  // Logs for humans: the harness's own output, and the events as JSON lines.
+  mkdirSync(path.join(runDir, "logs"), { recursive: true });
+  writeFileSync(path.join(runDir, "logs", `${flow.id}.events.jsonl`), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  writeFileSync(path.join(runDir, "logs", `${flow.id}.log`), noise.join("\n") + `\n--- harness exited ${code ?? signal ?? "?"} after ${ms} ms ---\n`);
+
+  // Artifacts: the runtime saved them itself (artifact() and download()); the events say where.
+  const artifacts = events
+    .filter((e) => e.type === "artifact")
+    .map((e) => ({ name: e.name, step: e.index, url: e.url, path: e.path, bytes: e.bytes, status: e.status, contentType: e.contentType, error: e.error }))
+    .map((a) => Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)));
+
+  const stderrLines = noise.filter((l) => l.startsWith("[stderr] ")).map((l) => l.slice(9));
   let status;
   let error;
   if (stopped) {
@@ -369,19 +312,14 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, mo
     error = `stopped by qa-assist stop${end ? "" : ` after ${events.filter((e) => e.type === "step").length} step(s)`}`;
   } else if (timedOut) {
     status = "error";
-    error = `k6 timed out after ${Math.round(timeoutMs / 1000)}s`;
+    error = `flow timed out after ${Math.round(timeoutMs / 1000)}s (the runner ended it)`;
   } else if (!end) {
     status = "error";
-    error = k6Errors[0] || firstMeaningful(output) || `k6 exited ${code} without running the flow (script error?)`;
+    error = firstMeaningful(stderrLines.join("\n")) || `the harness exited ${code ?? signal} without running the flow (script error?)`;
   } else {
     status = end.status;
     error = end.error;
-    if (mode === "load" && code === 99) {
-      status = "failed";
-      error = "load thresholds crossed (see k6 summary)";
-    }
   }
-  const summary = readJsonSafe(path.join(runDir, "k6", `${flow.id}.summary.json`));
   return {
     id: flow.id,
     title: events.find((e) => e.type === "flow-start")?.title ?? flow.title,
@@ -395,8 +333,42 @@ async function runFlow(flow, { qaDir, runDir, config, envFile, extraEnv = {}, mo
     ms,
     events,
     artifacts,
-    k6: { exitCode: code, errors: k6Errors, log: `k6/${flow.id}.log` },
-    load: mode === "load" ? loadMetrics(summary) : undefined,
+    traceZip,
+    harness: { exitCode: code, signal: signal ?? null, log: `logs/${flow.id}.log` },
+  };
+}
+
+/**
+ * The trace a failed flow kept, with .env.qa secrets redacted inside the zip (a trace records typed
+ * values and request bodies). A trace that can't be scrubbed is deleted rather than kept with a secret.
+ */
+function keepTrace(runDir, rel, secrets, noise) {
+  if (!rel) return undefined;
+  const file = path.join(runDir, rel);
+  if (!existsSync(file)) return undefined;
+  try {
+    scrubZip(file, secrets);
+    return rel;
+  } catch (e) {
+    rmSync(file, { force: true });
+    noise.push(`[runner] trace ${rel} deleted: couldn't scrub it (${e.message})`);
+    return undefined;
+  }
+}
+
+/** Calls `onLine` for each complete line of a stream; `flush()` hands over the last partial line. */
+function lineSplitter(onLine) {
+  let partial = "";
+  return {
+    push(chunk) {
+      const lines = (partial + chunk).split("\n");
+      partial = lines.pop();
+      for (const l of lines) onLine(l.replace(/\r$/, ""));
+    },
+    flush() {
+      if (partial) onLine(partial);
+      partial = "";
+    },
   };
 }
 
@@ -414,7 +386,7 @@ function skippedResult(flow, reason, qaDir) {
     ms: 0,
     events: [],
     artifacts: [],
-    k6: null,
+    harness: null,
   };
 }
 
@@ -439,30 +411,6 @@ export function changedFiles(before, after) {
   return out;
 }
 
-function loadMetrics(summary) {
-  if (!summary?.metrics) return null;
-  const pick = (name) => summary.metrics[name] ?? null;
-  const out = {};
-  for (const [k, label] of [
-    ["browser_web_vital_lcp", "LCP"],
-    ["browser_web_vital_fcp", "FCP"],
-    ["browser_web_vital_cls", "CLS"],
-    ["browser_web_vital_inp", "INP"],
-    ["browser_web_vital_ttfb", "TTFB"],
-    ["iteration_duration", "iteration"],
-  ]) {
-    const m = pick(k);
-    if (m) out[label] = { p75: m["p(75)"], p95: m["p(95)"], avg: m.avg, max: m.max, thresholds: m.thresholds ?? null };
-  }
-  const checks = pick("checks");
-  if (checks) out.checks = { passes: checks.passes, fails: checks.fails, rate: checks.value };
-  const it = pick("iterations");
-  if (it) out.iterations = it.count;
-  const vus = pick("vus_max");
-  if (vus) out.vus = vus.value ?? vus.max;
-  return out;
-}
-
 function firstMeaningful(text) {
   return String(text ?? "")
     .replace(/\x1b\[[0-9;]*m/g, "")
@@ -471,23 +419,42 @@ function firstMeaningful(text) {
     .find((l) => /error|exception|cannot|failed/i.test(l));
 }
 
-function readJsonSafe(p) {
+export function durationMs(d) {
+  return parseDuration(d) ?? 10 * 60_000;
+}
+
+/** The browser for the harness: browser.executablePath, else Playwright's bundled Chromium, else a system Chrome. */
+export async function resolveBrowser(config) {
+  if (config.browser.executablePath) {
+    if (!existsSync(config.browser.executablePath)) throw new UsageError(`browser.executablePath in qa.config.json doesn't exist: ${config.browser.executablePath}`);
+    return { path: config.browser.executablePath, from: "browser.executablePath" };
+  }
+  const bundled = await playwrightChromium();
+  // null path: the harness lets Playwright pick its own build (the headless shell when headless).
+  if (bundled) return { path: null, from: "playwright" };
+  const system = findBrowser({});
+  if (system) return { path: system, from: "system" };
+  throw new UsageError("no Chromium found: run `npx playwright install chromium`, or set browser.executablePath in qa.config.json");
+}
+
+/** The path of Playwright's bundled Chromium when it's installed, else null. */
+export async function playwrightChromium() {
   try {
-    return JSON.parse(readFileSync(p, "utf8"));
+    const { chromium } = await import("playwright-core");
+    const p = chromium.executablePath();
+    return p && existsSync(p) ? p : null;
   } catch {
     return null;
   }
 }
 
-export function durationMs(d) {
-  return parseDuration(d) ?? 10 * 60_000;
-}
-
-function k6Version() {
+/** "playwright 1.66.1" (the version the harness runs with). */
+export function engineVersion() {
   try {
-    return execFileSync("k6", ["version"], { encoding: "utf8" }).split("\n")[0].trim();
+    const pkg = JSON.parse(readFileSync(path.join(path.dirname(require_.resolve("playwright-core")), "package.json"), "utf8"));
+    return `playwright ${pkg.version}`;
   } catch {
-    return null;
+    return "playwright";
   }
 }
 

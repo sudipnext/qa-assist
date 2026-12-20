@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterBlocker, checkTrace, listFlows, orderFlows, parseDuration, parseFrontMatter, scriptSteps, specSteps, stampScript } from "../src/flows.mjs";
 import { restartPlan } from "../src/app.mjs";
-import { scrubDir } from "../src/scrub.mjs";
+import { readZip, scrubDir, scrubZip, writeZip } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
 import { durationMs } from "../src/run.mjs";
 import { lineTail, qaEventFromLogLine, stepLine } from "../src/live.mjs";
@@ -34,13 +34,13 @@ test("flow states: missing, unstamped, ok, stale", () => {
   writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open");
   writeFileSync(path.join(qa, "flows", "b.md"), "---\nid: b\n---\n## Steps\n1. open");
   writeFileSync(path.join(qa, "flows", "_template.md"), "ignored");
-  writeFileSync(path.join(qa, "scripts", "a.k6.js"), 'export default async () => { await step("1. open", async () => {}); };\n');
+  writeFileSync(path.join(qa, "scripts", "a.flow.mjs"), 'export default async () => { await step("1. open", async () => {}); };\n');
   let flows = listFlows(qa);
   assert.deepEqual(flows.map((f) => [f.id, f.state]), [["a", "unstamped"], ["b", "missing-script"]]);
   stampScript(flows[0]);
   assert.equal(listFlows(qa)[0].state, "ok");
   stampScript(listFlows(qa)[0]); // idempotent: one header line
-  assert.equal(readFileSync(path.join(qa, "scripts", "a.k6.js"), "utf8").match(/qa-assist flow:/g).length, 1);
+  assert.equal(readFileSync(path.join(qa, "scripts", "a.flow.mjs"), "utf8").match(/qa-assist flow:/g).length, 1);
   writeFileSync(path.join(qa, "flows", "a.md"), "---\nid: a\n---\n## Steps\n1. open it");
   assert.equal(listFlows(qa)[0].state, "stale");
 });
@@ -64,6 +64,34 @@ test("scrub redacts secrets and token shapes", () => {
   assert.ok(!out.includes("hunter2") && !out.includes("sk-abc") && !out.includes("abcdefghijklmnopqrstuvwxyz"));
   assert.ok(out.includes("Bearer [REDACTED]"));
   assert.equal(r.files, 1);
+});
+
+test("scrub: secrets inside a trace zip are redacted; images untouched; the zip stays readable", () => {
+  const file = path.join(tmp(), "t.zip");
+  const pw = "p@ss w0rd!x";
+  writeFileSync(file, writeZip([
+    { name: "trace.trace", data: Buffer.from(JSON.stringify({ method: "fill", params: { value: pw } }) + "\n") },
+    { name: "trace.network", data: Buffer.from(`{"postData":"email=a%40b&password=${encodeURIComponent(pw)}"}`) },
+    { name: "resources/abc.dat", data: Buffer.concat([Buffer.from([0xff, 0xfe, 0x00]), Buffer.from(`x${pw}y`)]) },
+    { name: "screencast/f.jpeg", data: Buffer.from(pw) },
+    { name: "clean.txt", data: Buffer.from("nothing here") },
+  ]));
+  assert.equal(scrubZip(file, [pw]).redactions, 3);
+  const byName = Object.fromEntries(readZip(readFileSync(file)).map((e) => [e.name, e.data]));
+  assert.equal(JSON.parse(byName["trace.trace"].toString()).params.value, "[REDACTED]");
+  assert.match(byName["trace.network"].toString(), /password=\[REDACTED\]"/);
+  assert.ok(byName["resources/abc.dat"].toString("latin1").endsWith("x[REDACTED]y"));
+  assert.equal(byName["screencast/f.jpeg"].toString(), pw, "images are left alone");
+  assert.equal(byName["clean.txt"].toString(), "nothing here");
+  // unzip(1) agrees the rewritten archive is valid (CRCs, offsets).
+  const unzip = spawnSync("unzip", ["-tq", file], { encoding: "utf8" });
+  if (!unzip.error) assert.equal(unzip.status, 0, unzip.stdout + unzip.stderr);
+  // Nothing to redact: the file is left as it was.
+  const before = readFileSync(file);
+  assert.equal(scrubZip(file, ["absent-secret"]).redactions, 0);
+  assert.ok(readFileSync(file).equals(before));
+  writeFileSync(file, "not a zip");
+  assert.throws(() => scrubZip(file, [pw]), /not a zip/);
 });
 
 test("judgments: refuses pass on a red gate, checks references", () => {
@@ -132,7 +160,7 @@ test("discover: page title", () => {
   assert.equal(extractTitle(`<title>${"x".repeat(200)}</title>`).length, 80);
 });
 
-test("headed: --headless > --headed > QA_HEADED > browser.headed; load is always headless", () => {
+test("headed: --headless > --headed > QA_HEADED > browser.headed", () => {
   const on = { browser: { headed: true } };
   const off = { browser: { headed: false } };
   assert.equal(resolveHeaded({ config: off, env: {} }), false);
@@ -145,7 +173,6 @@ test("headed: --headless > --headed > QA_HEADED > browser.headed; load is always
   assert.equal(resolveHeaded({ config: off, env: {}, envFile: { QA_HEADED: "true" } }), true);
   assert.equal(resolveHeaded({ config: off, env: { QA_HEADED: "0" }, envFile: { QA_HEADED: "1" } }), false); // shell wins
   assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "" } }), true); // empty: ignored
-  assert.equal(resolveHeaded({ config: on, env: { QA_HEADED: "1" }, args: { headed: true }, mode: "load" }), false);
 });
 
 test("config: browser.headed defaults to false, template sets it", () => {
@@ -321,17 +348,21 @@ test("judgments: a stopped run can't pass", () => {
 });
 
 test("live: tail returns whole lines only; QA_EVENT parsing; step lines", () => {
-  const f = path.join(tmp(), "k6.json.log");
+  const f = path.join(tmp(), "live.jsonl");
   const tail = lineTail(f);
   assert.deepEqual(tail.poll(), []); // file not there yet
-  writeFileSync(f, '{"msg":"a"}\n{"msg":"QA_EV');
-  assert.deepEqual(tail.poll(), ['{"msg":"a"}']);
-  writeFileSync(f, '{"msg":"a"}\n{"msg":"QA_EVENT {\\"type\\":\\"note\\"}"}\n{"msg":"tail"}');
+  writeFileSync(f, 'a\nQA_EV');
+  assert.deepEqual(tail.poll(), ["a"]);
+  writeFileSync(f, 'a\nQA_EVENT {"type":"note"}\ntail');
   const lines = tail.poll();
   assert.deepEqual(lines.map(qaEventFromLogLine), [{ type: "note" }]);
-  assert.deepEqual(tail.flush(), ['{"msg":"tail"}']);
-  assert.equal(qaEventFromLogLine('{"msg":"hello"}'), null);
-  assert.equal(qaEventFromLogLine("not json"), null);
+  assert.deepEqual(tail.flush(), ["tail"]);
+  // The harness prints plain `QA_EVENT {json}` lines on stdout; anything else is noise.
+  assert.deepEqual(qaEventFromLogLine('QA_EVENT {"type":"step","index":1}\r'), { type: "step", index: 1 });
+  assert.equal(qaEventFromLogLine('{"msg":"QA_EVENT {}"}'), null, "only plain stdout lines carry events");
+  assert.equal(qaEventFromLogLine("QA_EVENT not json"), null);
+  assert.equal(qaEventFromLogLine("QA_EVENT [1]"), null);
+  assert.equal(qaEventFromLogLine("hello"), null);
   assert.equal(stepLine({ index: 3, name: "open settings", status: "passed", ms: 2100 }, { color: false }), "  ✓ 03 open settings 2.1s");
   assert.equal(stepLine({ index: 5, name: "save", status: "failed", ms: 1000, error: "no button\nstack" }, { color: false }), "  ✗ 05 save 1.0s  no button");
 });
@@ -380,7 +411,7 @@ test("script steps: literal titles, comments ignored, dynamic titles flagged", (
   const src = `// qa-assist flow: x spec:none
 // Not automatable: "the layout feels calm" (step("9. not code"))
 /* step("8. also a comment") */
-import { step } from "../lib/qa.js";
+import { step } from "../lib/qa.mjs";
 await step("1. Open \\"home\\"", async () => { await page.goto("http://x//y"); });
 await step('2. Pick it', fn);
 await step(\`setup: seed\`, fn);
@@ -420,12 +451,12 @@ test("cli: stamp refuses scripts that don't follow the spec; flows shows drift",
   assert.equal(cli(["init", "--dir", repo]).status, 0);
   const qa = path.join(repo, "qa-assist");
   writeFileSync(path.join(qa, "flows", "deck.md"), "---\nid: deck\n---\n## Steps\n1. Open the editor\n2. Pick English\n3. Generate\n");
-  const script = path.join(qa, "scripts", "deck.k6.js");
-  const body = (...titles) => `import { flow, step } from "../lib/qa.js";\nexport default flow("deck", async () => {\n${titles.map((t) => `  await step(${JSON.stringify(t)}, async () => {});`).join("\n")}\n});\n`;
+  const script = path.join(qa, "scripts", "deck.flow.mjs");
+  const body = (...titles) => `import { flow, step } from "../lib/qa.mjs";\nexport default flow("deck", async () => {\n${titles.map((t) => `  await step(${JSON.stringify(t)}, async () => {});`).join("\n")}\n});\n`;
   writeFileSync(script, body("1. Open the editor", "3. Generate", "3. Generate again", "check it"));
   const bad = cli(["stamp", "deck"]);
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
-  assert.match(bad.stderr, /deck: not stamped: scripts\/deck\.k6\.js doesn't follow flows\/deck\.md step by step/);
+  assert.match(bad.stderr, /deck: not stamped: scripts\/deck\.flow\.mjs doesn't follow flows\/deck\.md step by step/);
   assert.match(bad.stderr, /spec step 2 "Pick English" has no script step/);
   assert.match(bad.stderr, /spec step 3 is scripted 2 times/);
   assert.match(bad.stderr, /step "check it" has no spec step number/);

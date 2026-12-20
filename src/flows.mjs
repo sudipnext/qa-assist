@@ -1,10 +1,12 @@
-// Flow specs (qa-assist/flows/*.md, written by people) and the k6 scripts generated from them
-// (qa-assist/scripts/<id>.k6.js, written by the agent). A script's first line records the hash of
+// Flow specs (qa-assist/flows/*.md, written by people) and the Playwright flow scripts generated
+// from them (qa-assist/scripts/<id>.flow.mjs, written by the agent). A script's first line records the hash of
 // the spec it was written from, so edits to the spec mark the script stale.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { sha12, UsageError } from "./util.mjs";
 
+/** Flow scripts are qa-assist/scripts/<id>.flow.mjs. */
+export const SCRIPT_EXT = ".flow.mjs";
 const HEADER_RE = /^\/\/ qa-assist flow: (\S+) spec:([0-9a-f]{12}|none)\s*$/m;
 
 /** Minimal front matter: `key: value` and `key: [a, b]` lines between --- fences. */
@@ -27,7 +29,7 @@ export function listFlows(qaDir) {
   const flowsDir = path.join(qaDir, "flows");
   const scriptsDir = path.join(qaDir, "scripts");
   const specs = existsSync(flowsDir) ? readdirSync(flowsDir).filter((f) => f.endsWith(".md") && !f.startsWith("_")) : [];
-  const scripts = existsSync(scriptsDir) ? readdirSync(scriptsDir).filter((f) => f.endsWith(".k6.js")) : [];
+  const scripts = existsSync(scriptsDir) ? readdirSync(scriptsDir).filter((f) => f.endsWith(SCRIPT_EXT)) : [];
   const byId = new Map();
 
   for (const f of specs) {
@@ -53,7 +55,7 @@ export function listFlows(qaDir) {
     const file = path.join(scriptsDir, f);
     const head = readFileSync(file, "utf8").split("\n", 3).join("\n");
     const m = HEADER_RE.exec(head);
-    const id = m?.[1] ?? f.replace(/\.k6\.js$/, "");
+    const id = m?.[1] ?? f.slice(0, -SCRIPT_EXT.length);
     const entry = byId.get(id) ?? { id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, spec: null, specHash: null };
     entry.script = file;
     entry.scriptSpecHash = m?.[2] ?? null;
@@ -80,7 +82,7 @@ function flowState(f, drift = []) {
 //
 // Every numbered step under a spec's `## Steps` is exactly one `step()` in the script, titled with
 // the same number ("3. Generate the deck"), in the spec's order. Helper steps the spec doesn't
-// describe start with "setup:" or "0.". Checked statically, so it works without running k6.
+// describe start with "setup:" or "0.". Checked statically, so it works without running the script.
 
 /** The numbered steps under `## Steps` in a flow spec: [{ n, text }]. */
 export function specSteps(text) {
@@ -196,7 +198,7 @@ export function traceFlow(f) {
 
 /** Write/refresh the header line that ties a script to its spec's current hash. */
 export function stampScript(flow) {
-  if (!flow.script) throw new UsageError(`flow ${flow.id} has no script (expected scripts/${flow.id}.k6.js)`);
+  if (!flow.script) throw new UsageError(`flow ${flow.id} has no script (expected scripts/${flow.id}${SCRIPT_EXT})`);
   const text = readFileSync(flow.script, "utf8");
   const header = `// qa-assist flow: ${flow.id} spec:${flow.specHash ?? "none"}`;
   const next = HEADER_RE.test(text.split("\n", 3).join("\n"))

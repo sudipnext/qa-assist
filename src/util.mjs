@@ -62,7 +62,6 @@ export function loadConfig(qaDir) {
     browser: { viewport: { width: 1366, height: 900 }, executablePath: "", headed: false, ...(raw.browser ?? {}) },
     maskSelectors: raw.maskSelectors ?? [],
     flowTimeout: raw.flowTimeout ?? "10m",
-    load: { vus: 5, duration: "1m", ...(raw.load ?? {}) },
     redactEnv: raw.redactEnv ?? [],
     // Failed requests whose URL contains one of these strings are left out of the evidence.
     ignoreRequests: raw.ignoreRequests ?? ["/favicon.ico"],
@@ -121,7 +120,6 @@ export function which(cmd) {
 export const BROWSER_CANDIDATES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "brave-browser", "microsoft-edge"];
 export function findBrowser(config) {
   if (config?.browser?.executablePath) return existsSync(config.browser.executablePath) ? config.browser.executablePath : null;
-  if (process.env.K6_BROWSER_EXECUTABLE_PATH) return process.env.K6_BROWSER_EXECUTABLE_PATH;
   for (const b of BROWSER_CANDIDATES) {
     const p = which(b);
     if (p) return p;
@@ -131,11 +129,10 @@ export function findBrowser(config) {
 }
 
 /**
- * Headed or headless for a run. Load runs are always headless. Otherwise, first match wins:
+ * Headed or headless for a run. First match wins:
  * --headless, --headed, QA_HEADED (process env, then .env.qa), qa.config.json browser.headed (default false).
  */
-export function resolveHeaded({ mode = "functional", args = {}, config, env = process.env, envFile = {} } = {}) {
-  if (mode === "load") return false;
+export function resolveHeaded({ args = {}, config, env = process.env, envFile = {} } = {}) {
   if (args.headless) return false;
   if (args.headed) return true;
   const raw = env.QA_HEADED ?? envFile.QA_HEADED;
@@ -146,7 +143,7 @@ export function resolveHeaded({ mode = "functional", args = {}, config, env = pr
 /**
  * Can a headed browser open a window here? Only Linux needs a check: Chrome needs an X display
  * (DISPLAY), and under GNOME/Wayland the Xwayland auth file (XAUTHORITY=/run/user/<uid>/.mutter-Xwaylandauth.*).
- * Returns { ok, env, message, fix }: `env` holds variables to add to the k6 env (an auto-detected XAUTHORITY).
+ * Returns { ok, env, message, fix }: `env` holds variables to add to the harness env (an auto-detected XAUTHORITY).
  */
 export function displayCheck({ platform = process.platform, env = process.env, uid = process.getuid?.() } = {}) {
   if (platform !== "linux") return { ok: true, env: {}, message: `${platform}: no display setup needed` };
