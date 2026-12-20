@@ -23,9 +23,5 @@
     "/favicon.ico"
   ],
   "redactEnv": [],
-  "flowTimeout": "10m",
-  "load": {
-    "vus": 5,
-    "duration": "1m"
-  }
+  "flowTimeout": "10m"
 }

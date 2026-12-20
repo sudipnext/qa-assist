@@ -1,11 +1,11 @@
 // init / update / new / flows / stamp / doctor / install-skill
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isUp, restartPlan } from "./app.mjs";
-import { listFlows, orderFlows, SCRIPT_EXT, stampScript } from "./flows.mjs";
-import { engineVersion, playwrightChromium, resolveBrowser } from "./run.mjs";
+import { K6_EXT, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, SCRIPT_EXT, stampScript } from "./flows.mjs";
+import { playwrightChromium, playwrightVersion, resolveBrowser } from "./run.mjs";
 import { c, displayCheck, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, resolveHeaded, SECRET_KEY_RE, UsageError } from "./util.mjs";
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
@@ -96,7 +96,7 @@ function copyTree(from, to, shouldWrite) {
 
 export function cmdUpdate(argv) {
   const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log("qa-assist update\n\nRefresh the files qa-assist owns: " + MANAGED.join(", ")), 0;
+  if (args.help) return console.log("qa-assist update\n\nRefresh the files qa-assist owns: " + MANAGED.join(", ") + "\nRemoves lib/qa.js, the k6 runtime of qa-assist < 0.6."), 0;
   const qaDir = findQaDir();
   const old = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : "?";
   for (const rel of MANAGED) {
@@ -105,8 +105,15 @@ export function cmdUpdate(argv) {
     copyFileSync(src, path.join(qaDir, rel));
     console.log(`  ↻ ${rel}`);
   }
+  const legacyLib = path.join(qaDir, "lib", "qa.js");
+  if (existsSync(legacyLib)) {
+    rmSync(legacyLib);
+    console.log(`  - lib/qa.js (the k6 runtime; flow scripts import lib/qa.mjs now)`);
+  }
   writeFileSync(path.join(qaDir, ".qa-assist-version"), `${PKG.version}\n`);
   console.log(`${c.green("✓")} qa-assist ${old} → ${PKG.version}`);
+  const legacy = listFlows(qaDir).filter((f) => f.state === "legacy-k6");
+  if (legacy.length) console.log(c.yellow(`\n${legacy.length} flow(s) still have only a k6 script (${legacy.map((f) => f.id).join(", ")}): QA runs skip them until they're rebuilt as scripts/<id>${SCRIPT_EXT} ("build scripts")`));
   return 0;
 }
 
@@ -120,6 +127,12 @@ export function cmdUpgrade(argv) {
     return 0;
   }
   execFileSync("git", ["-C", PKG_ROOT, "pull", "--ff-only"], { stdio: "inherit" });
+  // The CLI runs flows with Playwright, a dependency: keep it in step with package.json.
+  try {
+    execFileSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], { cwd: PKG_ROOT, stdio: "inherit" });
+  } catch {
+    console.error(c.yellow(`npm install failed in ${PKG_ROOT}; run it there yourself, then \`qa-assist doctor\``));
+  }
   const v = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).version;
   console.log(`${c.green("✓")} qa-assist ${v} in ${PKG_ROOT}; run \`qa-assist update\` in each repo to refresh lib/qa.mjs and AGENTS.md`);
   return 0;
@@ -145,17 +158,20 @@ export function cmdNew(argv) {
 
 export function cmdFlows(argv) {
   const args = parseArgs(argv, { json: "bool", help: "bool" });
-  if (args.help) return console.log("qa-assist flows [--json]\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), no-spec; plus after,\nrestart and timeout when set."), 0;
+  if (args.help) return console.log(`qa-assist flows [--json]\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), no-spec,\nlegacy-k6 (only a scripts/<id>${K6_EXT} from qa-assist < 0.6: QA runs skip it until it's rebuilt as\nscripts/<id>${SCRIPT_EXT}); plus after, restart and timeout when set. When both files exist, the\n${SCRIPT_EXT} script is used and the ${K6_EXT} one is ignored.`), 0;
   const qaDir = findQaDir();
   const flows = orderFlows(listFlows(qaDir));
-  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, restart, timeout, state, drift, spec, script }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, spec: spec && path.relative(qaDir, spec), script: script && path.relative(qaDir, script) })), null, 2)), 0;
+  const rel = (p) => p && path.relative(qaDir, p);
+  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, restart, timeout, state, drift, spec, script, k6Script, ignoredK6 }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, spec: rel(spec), script: rel(script), k6Script: rel(k6Script) ?? null, ignoredK6: rel(ignoredK6) ?? null })), null, 2)), 0;
   if (!flows.length) return console.log("no flows yet: add qa-assist/flows/<id>.md (qa-assist new <id>)"), 0;
-  const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, drift: c.yellow, "no-spec": c.dim };
+  const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, drift: c.yellow, "no-spec": c.dim, "legacy-k6": c.yellow };
   const w = Math.max(...flows.map((f) => f.id.length));
   for (const f of flows) {
     const run = [f.after.length && `after ${f.after.join(", ")}`, f.restart && `restart ${f.restart}`, f.timeout && `timeout ${f.timeout}`].filter(Boolean).join(" · ");
     console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${c.dim(f.title)}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}${run ? `  ${run}` : ""}`);
     if (f.state === "drift") for (const p of f.drift) console.log(c.dim(`${" ".repeat(w)}    - ${p}`));
+    if (f.state === "legacy-k6") console.log(c.dim(`${" ".repeat(w)}    - ${LEGACY_K6_REASON}: QA runs skip it`));
+    if (f.ignoredK6) console.log(c.dim(`${" ".repeat(w)}    - ${rel(f.ignoredK6)} ignored: ${rel(f.script)} is used; delete the k6 file`));
   }
   const todo = flows.filter((f) => f.state !== "ok" && f.state !== "no-spec");
   if (todo.length) console.log(c.dim(`\n${todo.length} flow(s) need a script written or refreshed; then run \`qa-assist stamp <id>\``));
@@ -169,12 +185,19 @@ export function cmdStamp(argv) {
 
 Mark scripts as written from the current version of their flow spec. Refuses (exit 1, listing why) when
 the script doesn't follow the spec's numbered steps: every spec step "N." must be exactly one
-step("N. …") in the script, in the spec's order; helper steps start with "setup:" or "0.".`), args.help ? 0 : 2;
+step("N. …") in the script, in the spec's order; helper steps start with "setup:" or "0.". Works on
+scripts/<id>${SCRIPT_EXT} only: a k6 script from qa-assist < 0.6 (scripts/<id>${K6_EXT}) is refused with
+how to rewrite it.`), args.help ? 0 : 2;
   const qaDir = findQaDir();
   const flows = listFlows(qaDir);
   const pick = args.all ? flows.filter((f) => f.script) : args._.map((id) => flows.find((f) => f.id === id) ?? (() => { throw new UsageError(`unknown flow ${id}`); })());
   let refused = 0;
   for (const f of pick) {
+    if (f.state === "legacy-k6") {
+      refused++;
+      console.error(`${c.red("✗")} ${f.id}: not stamped: ${legacyK6Hint(f.id)}`);
+      continue;
+    }
     if (f.script && f.drift.length) {
       refused++;
       console.error(`${c.red("✗")} ${f.id}: not stamped: scripts/${path.basename(f.script)} doesn't follow flows/${path.basename(f.spec)} step by step`);
@@ -183,7 +206,11 @@ step("N. …") in the script, in the spec's order; helper steps start with "setu
     }
     console.log(`${c.green("✓")} ${stampScript(f)}`);
   }
-  if (refused)
+  if (args.all) {
+    const legacy = flows.filter((f) => f.state === "legacy-k6");
+    if (legacy.length) console.error(c.yellow(`not stamped: ${legacy.map((f) => f.id).join(", ")} (only a ${K6_EXT} script: rewrite it as scripts/<id>${SCRIPT_EXT}, then stamp it)`));
+  }
+  if (refused && pick.some((f) => f.drift.length))
     console.error(`\nOne step() per numbered spec step, titled with its number ("3. …") and in the spec's order; sub-checks go
 inside it. Helper steps the spec doesn't describe start with "setup:" or "0.". Fix the script, then stamp again.`);
   return refused ? 1 : 0;
@@ -193,7 +220,7 @@ inside it. Helper steps the spec doesn't describe start with "setup:" or "0.". F
 
 export async function cmdDoctor(argv) {
   const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log("qa-assist doctor\n\nCheck Playwright, a Chromium browser, the config, .env.qa key names (never values), the app and the flows."), 0;
+  if (args.help) return console.log("qa-assist doctor\n\nCheck Node, Playwright, a Chromium browser, the config, .env.qa key names (never values), the app and the flows."), 0;
   let bad = 0;
   const ok = (m) => console.log(`${c.green("✓")} ${m}`);
   const warn = (m) => console.log(`${c.yellow("!")} ${m}`);
@@ -201,7 +228,8 @@ export async function cmdDoctor(argv) {
 
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   nodeMajor >= 20 ? ok(`node ${process.versions.node}`) : fail(`node ${process.versions.node}: need >= 20`);
-  ok(engineVersion());
+  const pw = playwrightVersion();
+  pw ? ok(`playwright ${pw}`) : fail(`Playwright doesn't resolve from ${PKG_ROOT}. Fix: npm install --omit=dev --prefix ${JSON.stringify(PKG_ROOT)}`);
 
   const qaDir = findQaDir(process.cwd(), { required: false });
   if (!qaDir) {
@@ -225,6 +253,8 @@ export async function cmdDoctor(argv) {
 
   const ver = existsSync(path.join(qaDir, ".qa-assist-version")) ? readFileSync(path.join(qaDir, ".qa-assist-version"), "utf8").trim() : null;
   ver === PKG.version ? ok(`runtime lib ${ver}`) : warn(`qa-assist/lib is from ${ver ?? "an unknown version"}, CLI is ${PKG.version}: run \`qa-assist update\``);
+  if (!existsSync(path.join(qaDir, "lib", "qa.mjs"))) warn("qa-assist/lib/qa.mjs is missing (flow scripts import it): run `qa-assist update`");
+  if (existsSync(path.join(qaDir, "lib", "qa.js"))) warn("qa-assist/lib/qa.js is the k6 runtime from qa-assist < 0.6: run `qa-assist update` (it removes it)");
 
   const envPath = path.join(qaDir, ".env.qa");
   const env = parseEnvFile(envPath);
@@ -261,7 +291,9 @@ export async function cmdDoctor(argv) {
     if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
     else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}${SCRIPT_EXT})`);
     else if (f.state === "drift") warn(`flow ${f.id}: script drift (its steps don't match the spec's: \`qa-assist flows\` lists why)`);
+    else if (f.state === "legacy-k6") warn(`flow ${f.id}: ${LEGACY_K6_REASON} (QA runs skip it): ${legacyK6Hint(f.id)}`);
     else if (f.state !== "ok") warn(`flow ${f.id}: script ${f.state}`);
+    if (f.ignoredK6) warn(`flow ${f.id}: scripts/${path.basename(f.ignoredK6)} is ignored (scripts/${path.basename(f.script)} is used); delete it`);
     if (missing.length) warn(`flow ${f.id}: needs ${missing.join(", ")} in .env.qa (it will skip)`);
   }
   console.log(bad ? c.red(`\n${bad} problem(s)`) : c.green("\nready"));

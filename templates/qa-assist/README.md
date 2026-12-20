@@ -3,7 +3,7 @@
 Scripted browser QA for this repo, judged by a coding agent, set up with the [qa-assist](https://github.com/sudipnext/qa-assist) CLI.
 
 - `flows/*.md`: **what** to test, in plain language (people own these)
-- `scripts/*.k6.js`: k6 browser scripts the agent writes from the flows
+- `scripts/*.flow.mjs`: Playwright flow scripts the agent writes from the flows (they import `lib/qa.mjs`)
 - `AGENTS.md`: the playbook the agent follows ("Start QA")
 - `NOTES.md`: what the agent learned about this app
 - `qa.config.json`: how to start the app, where it runs, and `browser.headed` (headless unless `true`)

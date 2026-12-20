@@ -9,7 +9,7 @@ requires: []
 # timeout: 25m             this flow's time limit (default: qa.config.json flowTimeout)
 ---
 <!-- Copy this file to flows/<id>.md (or run `qa-assist new <id>`). Write it in plain language:
-     the agent turns it into scripts/<id>.k6.js. `requires` lists the .env.qa names the flow needs, as
+     the agent turns it into scripts/<id>.flow.mjs. `requires` lists the .env.qa names the flow needs, as
      your app already names them (e.g. [TEST_EMAIL, TEST_PASSWORD]); without them the flow is skipped,
      not failed.
      One flow = one whole user journey, start to finish: if this flow needs something another flow

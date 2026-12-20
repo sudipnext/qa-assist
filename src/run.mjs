@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, w
 import { createRequire } from "node:module";
 import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
-import { afterBlocker, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
+import { afterBlocker, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
 import { gateCounts, notBuiltLine, reuseSwitches, timingLine } from "./report.mjs";
 import { clearFlowPid, clearRunFiles, flowLine, killTree, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeFlowPid } from "./live.mjs";
@@ -33,9 +33,10 @@ export const RUN_HELP = `qa-assist run [options]
 
 Building scripts and running QA are separate. A QA run (no --only, or several --only ids) runs
 the built scripts (\`ok\` in \`qa-assist flows\`) and skips the rest: missing-script, unstamped,
-drift and no-spec as \`not built\`, stale as \`spec changed, rebuild\`. It never refuses and exits
+drift and no-spec as \`not built\`, stale as \`spec changed, rebuild\`, legacy-k6 (a scripts/<id>.k6.js
+from qa-assist < 0.6) as \`k6 script, rebuild for Playwright\`. It never refuses and exits
 non-zero only on real failures (with --strict, unbuilt flows fail the gate too). \`--only <one id>\`
-runs that flow whatever its state, for building and fixing a script. results.json records the
+runs that flow whatever its state (a legacy-k6 one exits 2: rewrite it first), for building and fixing a script. results.json records the
 script hashes used and \`frozen: true\` when every flow that ran was built and no script or flow
 file changed during the run.
 
@@ -67,6 +68,9 @@ export async function cmdRun(argv) {
   // A QA run runs the built (`ok`) scripts and skips the rest; it never builds and never refuses.
   // `--only <one id>` is build iteration (section C of the playbook), so it runs the script whatever its state.
   const fullRun = !isBuildRun(args.only);
+  // A k6 script from qa-assist < 0.6 can't run under Playwright, not even while building.
+  const legacy = fullRun ? null : allFlows.find((f) => f.id === args.only[0] && f.state === "legacy-k6");
+  if (legacy) throw new UsageError(`${legacy.id}: ${LEGACY_K6_REASON}: ${legacyK6Hint(legacy.id)}`);
   const unbuilt = wanted.filter((f) => f.state !== "ok");
   const skipUnbuilt = fullRun && unbuilt.length > 0;
   const flows = skipUnbuilt ? wanted : selected;
@@ -392,6 +396,7 @@ function skippedResult(flow, reason, qaDir) {
 
 /** The skip reason for a flow a QA run doesn't run because its script isn't built. */
 export function unbuiltReason(flow) {
+  if (flow.state === "legacy-k6") return LEGACY_K6_REASON;
   return flow.state === "stale" ? "spec changed, rebuild" : "not built";
 }
 
@@ -448,14 +453,19 @@ export async function playwrightChromium() {
   }
 }
 
+/** The version of playwright-core this package resolves (what the harness runs with), or null if it doesn't resolve. */
+export function playwrightVersion() {
+  try {
+    return JSON.parse(readFileSync(path.join(path.dirname(require_.resolve("playwright-core")), "package.json"), "utf8")).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** "playwright 1.66.1" (the version the harness runs with). */
 export function engineVersion() {
-  try {
-    const pkg = JSON.parse(readFileSync(path.join(path.dirname(require_.resolve("playwright-core")), "package.json"), "utf8"));
-    return `playwright ${pkg.version}`;
-  } catch {
-    return "playwright";
-  }
+  const v = playwrightVersion();
+  return v ? `playwright ${v}` : "playwright";
 }
 
 function readLatest(reportsDir) {

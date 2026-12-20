@@ -13,7 +13,7 @@ Usage: qa-assist <command> [options]   (each command takes --help)
 
   init            create qa-assist/ in this repo
   new <id>        new flow spec from the template
-  flows           list flows and whether their flow script is ok / missing / stale
+  flows           list flows and their script state (ok / missing / stale / legacy-k6 …)
   stamp <id>      mark a script as written from the current flow spec
   discover        list local ports that answer HTTP (read-only; helps pick app.baseUrl)
   doctor          check Playwright, browser, config, .env.qa, app, flows
@@ -21,7 +21,7 @@ Usage: qa-assist <command> [options]   (each command takes --help)
   watch [run]     what a run is doing now; --follow prints each step as it ends
   stop [run]      stop the flow that is running now (recorded as stopped, not failed)
   report [run]    validate judgments.json and rebuild report.html
-  update          refresh the files qa-assist owns in this repo (lib/qa.js, AGENTS.md)
+  update          refresh the files qa-assist owns in this repo (lib/qa.mjs, AGENTS.md)
   upgrade         update the installed qa-assist itself (install.sh installs)
   install-skill   install the agent skill (Claude Code, Codex, Hermes)
 `;

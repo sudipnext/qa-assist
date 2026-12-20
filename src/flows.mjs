@@ -7,6 +7,12 @@ import { sha12, UsageError } from "./util.mjs";
 
 /** Flow scripts are qa-assist/scripts/<id>.flow.mjs. */
 export const SCRIPT_EXT = ".flow.mjs";
+/** Scripts from qa-assist < 0.6 (k6 browser). Listed as `legacy-k6`, never run. */
+export const K6_EXT = ".k6.js";
+/** Why a QA run skips a legacy-k6 flow, and what `--only` / `stamp` say about one. */
+export const LEGACY_K6_REASON = "k6 script, rebuild for Playwright";
+export const legacyK6Hint = (id) =>
+  `scripts/${id}${K6_EXT} is a k6 script from qa-assist < 0.6; rewrite it as scripts/${id}${SCRIPT_EXT} with lib/qa.mjs (see qa-assist/AGENTS.md, "build scripts"), then \`qa-assist stamp ${id}\` and delete the .k6.js file`;
 const HEADER_RE = /^\/\/ qa-assist flow: (\S+) spec:([0-9a-f]{12}|none)\s*$/m;
 
 /** Minimal front matter: `key: value` and `key: [a, b]` lines between --- fences. */
@@ -29,8 +35,11 @@ export function listFlows(qaDir) {
   const flowsDir = path.join(qaDir, "flows");
   const scriptsDir = path.join(qaDir, "scripts");
   const specs = existsSync(flowsDir) ? readdirSync(flowsDir).filter((f) => f.endsWith(".md") && !f.startsWith("_")) : [];
-  const scripts = existsSync(scriptsDir) ? readdirSync(scriptsDir).filter((f) => f.endsWith(SCRIPT_EXT)) : [];
+  const scriptFiles = existsSync(scriptsDir) ? readdirSync(scriptsDir) : [];
+  const scripts = scriptFiles.filter((f) => f.endsWith(SCRIPT_EXT));
+  const k6Scripts = scriptFiles.filter((f) => f.endsWith(K6_EXT));
   const byId = new Map();
+  const blank = (id) => ({ id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, spec: null, specHash: null, script: null, scriptSpecHash: null });
 
   for (const f of specs) {
     const file = path.join(flowsDir, f);
@@ -56,9 +65,18 @@ export function listFlows(qaDir) {
     const head = readFileSync(file, "utf8").split("\n", 3).join("\n");
     const m = HEADER_RE.exec(head);
     const id = m?.[1] ?? f.slice(0, -SCRIPT_EXT.length);
-    const entry = byId.get(id) ?? { id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, spec: null, specHash: null };
+    const entry = byId.get(id) ?? blank(id);
     entry.script = file;
     entry.scriptSpecHash = m?.[2] ?? null;
+    byId.set(id, entry);
+  }
+  // Legacy k6 scripts: the flow is `legacy-k6` unless a .flow.mjs exists, which wins (the k6 file is ignored).
+  for (const f of k6Scripts) {
+    const file = path.join(scriptsDir, f);
+    const id = HEADER_RE.exec(readFileSync(file, "utf8").split("\n", 3).join("\n"))?.[1] ?? f.slice(0, -K6_EXT.length);
+    const entry = byId.get(id) ?? blank(id);
+    if (entry.script) entry.ignoredK6 = file;
+    else entry.k6Script = file;
     byId.set(id, entry);
   }
   return [...byId.values()]
@@ -70,7 +88,7 @@ export function listFlows(qaDir) {
 }
 
 function flowState(f, drift = []) {
-  if (!f.script) return "missing-script";
+  if (!f.script) return f.k6Script ? "legacy-k6" : "missing-script";
   if (!f.spec) return "no-spec";
   if (!f.scriptSpecHash) return "unstamped";
   if (f.scriptSpecHash !== f.specHash) return "stale";
@@ -198,6 +216,7 @@ export function traceFlow(f) {
 
 /** Write/refresh the header line that ties a script to its spec's current hash. */
 export function stampScript(flow) {
+  if (!flow.script && flow.k6Script) throw new UsageError(`flow ${flow.id}: not stamped: ${legacyK6Hint(flow.id)}`);
   if (!flow.script) throw new UsageError(`flow ${flow.id} has no script (expected scripts/${flow.id}${SCRIPT_EXT})`);
   const text = readFileSync(flow.script, "utf8");
   const header = `// qa-assist flow: ${flow.id} spec:${flow.specHash ?? "none"}`;
