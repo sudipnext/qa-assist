@@ -238,7 +238,7 @@ test("cli: run rejects --headed with --headless; doctor warns about a missing di
 
 test("playbook and skill: ask once, no staged checkpoints", () => {
   const agents = readFileSync(path.join(here, "..", "templates", "qagaze", "AGENTS.md"), "utf8");
-  const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
+  const skill = readFileSync(path.join(here, "..", "skills", "qagaze", "SKILL.md"), "utf8");
   for (const doc of [agents, skill]) {
     assert.doesNotMatch(doc, /\*\*Checkpoint/);
     assert.doesNotMatch(doc, /waiting at a checkpoint|wait for an OK|localhost ports, OK\?/);
@@ -331,7 +331,7 @@ test("cli: flows lists in run order with after; a cycle exits 2", () => {
 });
 
 test("docs: flows are whole journeys; template documents after, restart, timeout", () => {
-  const skill = readFileSync(path.join(here, "..", "skills", "qa-assist", "SKILL.md"), "utf8");
+  const skill = readFileSync(path.join(here, "..", "skills", "qagaze", "SKILL.md"), "utf8");
   const guide = readFileSync(path.join(here, "..", "docs", "GUIDE.md"), "utf8");
   const tpl = readFileSync(path.join(here, "..", "templates", "qagaze", "flows", "_template.md"), "utf8");
   const agents = readFileSync(path.join(here, "..", "templates", "qagaze", "AGENTS.md"), "utf8");
@@ -370,9 +370,9 @@ test("live: tail returns whole lines only; QA_EVENT parsing; step lines", () => 
 
 test("docs: watch a script while it runs (fail-fast, watch, stop)", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
-    for (const s of ["--fail-fast", "qa-assist watch latest", "--follow", "qa-assist stop latest"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
+    for (const s of ["--fail-fast", "qagaze watch latest", "--follow", "qagaze stop latest"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
   }
   const help = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" }).stdout;
   assert.match(help, /watch \[run\]/);
@@ -508,11 +508,11 @@ test("judgments: intent review (matches_spec) gates a pass", () => {
 
 test("docs: scripts follow the flow spec (traceability, intent before code, intent review)", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/AGENTS.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["setup:", "drift", "matches_spec"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
   }
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "templates/qagaze/AGENTS.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "templates/qagaze/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["Auto (English)", "Intent before code", "header comment"]) assert.ok(doc.toLowerCase().includes(s.toLowerCase()), `${rel}: ${s}`);
   }
@@ -525,7 +525,7 @@ test("docs: scripts follow the flow spec (traceability, intent before code, inte
 
 test("docs: build scripts first, then run QA on frozen scripts", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8").replace(/\s+/g, " ").toLowerCase();
     for (const s of ["--strict", "not built", "build scripts", "run qa", "needs rebuild", "frozen", "scripts changed during the run"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
     assert.ok(!doc.includes("--allow-unbuilt"), `${rel}: --allow-unbuilt is gone`);
@@ -538,12 +538,12 @@ test("docs: build scripts first, then run QA on frozen scripts", () => {
 
 test("docs: Playwright engine, k6 only in migration notes", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/README.md", "templates/qagaze/flows/_template.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/README.md", "templates/qagaze/flows/_template.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const gone of ["flowOptions", "--vus", "--duration 2m", "k6 browser", "__ENV", "grafana.com"]) assert.ok(!doc.includes(gone), `${rel}: ${gone}`);
     assert.ok(doc.includes(".flow.mjs"), `${rel}: .flow.mjs`);
   }
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     assert.ok(doc.includes("legacy-k6"), `${rel}: legacy-k6`);
     assert.ok(doc.includes("show-trace"), `${rel}: show-trace`);
@@ -553,9 +553,9 @@ test("docs: Playwright engine, k6 only in migration notes", () => {
   assert.ok(!changelog.includes("(unreleased)"));
   assert.equal(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version, "0.6.0");
   // 0.6 features are documented; NOTES.md only survives as a migration note.
-  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
-    for (const want of ["qa-assist crawl", "qa-assist recall", "qa-assist decide", "knowledge --check", "accessibility"]) assert.ok(doc.includes(want), `${rel}: ${want}`);
+    for (const want of ["qagaze crawl", "qagaze recall", "qagaze decide", "knowledge --check", "accessibility"]) assert.ok(doc.includes(want), `${rel}: ${want}`);
     for (const line of doc.split("\n").filter((l) => l.includes("NOTES.md"))) assert.match(line, /lessons\.md|leftover|moves `NOTES\.md` to$/, `${rel}: ${line}`);
   }
 });

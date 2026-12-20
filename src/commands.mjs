@@ -11,8 +11,8 @@ import { c, displayCheck, findQaDir, git, loadConfig, locateQaDir, MIGRATE_HINT,
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
 const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.mjs");
-// The agent skill, installed under its folder name (skills/qa-assist until the docs move to skills/qagaze).
-const SKILL_DIR = [QA_DIR_NAME, OLD_QA_DIR_NAME].map((n) => path.join(PKG_ROOT, "skills", n)).find((d) => existsSync(d)) ?? path.join(PKG_ROOT, "skills", QA_DIR_NAME);
+// The agent skill, installed under its folder name.
+const SKILL_DIR = path.join(PKG_ROOT, "skills", QA_DIR_NAME);
 /** Files owned by QAGaze (refreshed by `update`); everything else in qagaze/ belongs to the repo. */
 const MANAGED = ["AGENTS.md", "lib/qa.mjs", "flows/_template.md"];
 
@@ -381,6 +381,13 @@ Copy the QAGaze skill into each agent's skills folder (default: every agent whos
     mkdirSync(dst, { recursive: true });
     cpSync(SKILL_DIR, dst, { recursive: true });
     console.log(`${c.green("✓")} ${dst}`);
+    // The skill was `qa-assist` before 0.6: drop that copy so the agent doesn't see two. Only ours (by its name).
+    const old = path.join(t, OLD_QA_DIR_NAME);
+    const oldSkill = path.join(old, "SKILL.md");
+    if (existsSync(oldSkill) && /^name:\s*["']?qa-assist["']?\s*$/m.test(readFileSync(oldSkill, "utf8"))) {
+      rmSync(old, { recursive: true, force: true });
+      console.log(`  removed ${old} (the skill's old name)`);
+    }
   }
   return 0;
 }
