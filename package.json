@@ -40,5 +40,8 @@
   "homepage": "https://github.com/sudipnext/qa-assist#readme",
   "bugs": {
     "url": "https://github.com/sudipnext/qa-assist/issues"
+  },
+  "dependencies": {
+    "@playwright/test": "1.66.1"
   }
 }
