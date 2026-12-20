@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { c, findQaDir, parseArgs, readJson, UsageError } from "./util.mjs";
+import { LEDGER_LABEL, ledgerLine, ledgerMarkdown, ledgerSkipReason, qaDirOfRun, updateLedger, withLedgerBlock } from "./knowledge.mjs";
 
 export const VERDICTS = ["pass", "pass-with-issues", "fail", "inconclusive"];
 export const SEVERITIES = ["blocker", "major", "minor", "info"];
@@ -12,16 +13,18 @@ const MATCHES_SPEC = ["yes", "no"];
 
 export const REPORT_HELP = `qa-assist report [run-dir]
 
-Validate <run>/judgments.json (written by the agent) and rebuild <run>/report.html.
+Validate <run>/judgments.json (written by the agent), rebuild <run>/report.html and update the bug
+ledger in qa-assist/knowledge/bugs (new, recurring, regressed; open bugs whose flow passed → fixed).
 Default run: qa-assist/reports/latest. Exit 2 if judgments.json is invalid.`;
 
 export function cmdReport(argv) {
   const args = parseArgs(argv, { help: "bool", open: "bool" });
   if (args.help) return console.log(REPORT_HELP), 0;
   const runDir = resolveRunDir(args._[0]);
-  const { errors, warnings } = buildReport(runDir);
+  const { errors, warnings, ledger } = buildReport(runDir);
   for (const w of warnings) console.log(c.yellow(`warning: ${w}`));
   for (const e of errors) console.log(c.red(`error: ${e}`));
+  if (ledger) console.log(`bug ledger: ${ledgerLine(ledger)} (qa-assist bugs)`);
   console.log(`report: ${path.join(runDir, "report.html")}`);
   const nb = notBuiltLine(JSON.parse(readFileSync(path.join(runDir, "results.json"), "utf8")).run);
   if (nb) console.log(nb);
@@ -128,10 +131,27 @@ export function buildReport(runDir, { quiet = false } = {}) {
   } else if (!quiet) warnings.push("no judgments.json yet: the report shows scripted results only");
   warnings.push(...frozenWarnings(results.run));
 
+  // Bug ledger (qa-assist/knowledge/bugs): updated once the judgments validate; build runs never touch it.
+  let ledger = null;
+  if (judgments && !errors.length) {
+    const qaDir = qaDirOfRun(runDir);
+    const skip = ledgerSkipReason(results.run);
+    if (skip) warnings.push(`${skip}: the bug ledger (knowledge/bugs) was not updated`);
+    else if (qaDir) {
+      ledger = updateLedger({ qaDir, runDir, results, judgments });
+      const mdPath = path.join(runDir, "report.md");
+      if (existsSync(mdPath)) {
+        const md = readFileSync(mdPath, "utf8");
+        const next = withLedgerBlock(md, ledgerMarkdown(ledger, judgments.findings));
+        if (next !== md) writeFileSync(mdPath, next);
+      }
+    }
+  }
+
   const prevJ = results.run.previousRun ? readJson(path.join(runDir, "..", results.run.previousRun, "judgments.json")) : null;
   const prevKeys = new Set((prevJ?.findings ?? []).map(findingKey));
-  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors }));
-  return { errors, warnings };
+  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors, ledger }));
+  return { errors, warnings, ledger };
 }
 
 /** Why a run isn't frozen (a reuse switch, scripts changed mid-run, or unbuilt scripts ran). Old runs: none. */
@@ -177,11 +197,12 @@ const VERDICT_TONE = { pass: "ok", "pass-with-issues": "warn", fail: "bad", inco
 const SOURCE_LABEL = { check: "scripted check failed", agent: "agent-judged", network: "from captured requests", console: "from console errors" };
 const SEV_TONE = { blocker: "bad", major: "warn", minor: "neutral", info: "neutral" };
 
-function html(r, j, { prevKeys, hasPrev, errors }) {
+function html(r, j, { prevKeys, hasPrev, errors, ledger }) {
   const run = r.run;
   const allSteps = r.flows.flatMap((f) => f.steps.map((s) => ({ f, s })));
   const slowest = allSteps.reduce((a, b) => (!a || b.s.ms > a.s.ms ? b : a), null);
   const stepJ = new Map((j?.steps ?? []).map((s) => [`${s.flow}#${s.step}`, s]));
+  const ledgerOf = new Map((j?.findings ?? []).map((f, i) => [f, ledger?.findings[i] ?? null]));
   const findings = [...(j?.findings ?? [])].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
   const sevCount = (s) => findings.filter((f) => f.severity === s).length;
   const verdict = j?.verdict;
@@ -189,12 +210,23 @@ function html(r, j, { prevKeys, hasPrev, errors }) {
     ? `<span class="pill big ${VERDICT_TONE[verdict]}">${VERDICT_LABEL[verdict]}</span>`
     : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${r.gate.status === "passed" ? "Checks passed · not judged yet" : r.gate.status === "stopped" ? "Run stopped · not judged yet" : "Checks failed · not judged yet"}</span>`;
   const isNew = (f) => hasPrev && !prevKeys.has(findingKey(f));
+  const LEDGER_TONE = { new: "accent", recurring: "neutral", regressed: "bad" };
+  // With a ledger, its status is the pill (test-bug / environment findings get none); without one, "New" vs the last run.
+  const ledgerPill = (x) =>
+    !ledger ? null : x ? `<span class="pill ${LEDGER_TONE[x.status]}" title="${esc(x.file)}">${LEDGER_LABEL[x.status]}${x.status === "recurring" && x.seenCount > 1 ? ` ×${x.seenCount}` : ""}</span>` : "";
+  const fixedBox = ledger?.fixed.length
+    ? `<div class="card"><div class="head"><b>Fixed since last run</b><span class="lbl small">bug ledger: knowledge/bugs</span></div>${ledger.fixed
+        .map((b) => `<div class="row"><span class="pill ok">Fixed</span><div class="grow"><div>${esc(b.title)}</div><div class="lbl small">${esc([b.flows.join(", "), b.file].filter(Boolean).join(" · "))}</div></div></div>`)
+        .join("")}</div>`
+    : "";
 
   const card = (label, value, sub = "") => `<div class="metric"><div class="lbl">${label}</div><div class="val">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const metrics = [
     card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}</span>`),
     j ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, "blocker · major · minor") : card("Findings", "–", "waiting for the agent"),
-    r.diff
+    ledger
+      ? card("Vs last run", `+${ledger.counts.new}`, `new · ${ledger.counts.recurring} recurring · ${ledger.counts.regressed ? `<span class="t-bad">${ledger.counts.regressed} regressed</span>` : "0 regressed"} · <span class="t-ok">${ledger.counts.fixed} fixed</span>`)
+      : r.diff
       ? card("Vs last run", `+${r.diff.newFailures.length}`, `new failures · <span class="t-ok">${r.diff.fixed.length} fixed</span>`)
       : card("Vs last run", "–", "first run"),
     slowest ? card("Slowest step", sec(slowest.s.ms), esc(`${slowest.f.id} › ${slowest.s.name}`)) : card("Slowest step", "–"),
@@ -207,7 +239,7 @@ function html(r, j, { prevKeys, hasPrev, errors }) {
           const where = [f.flow && (f.step != null ? `${f.flow} › #${f.step} ${r.flows.find((x) => x.id === f.flow)?.steps.find((s) => s.index === f.step)?.name ?? ""}` : f.flow), f.category, SOURCE_LABEL[f.source]].filter(Boolean).join(" · ");
           return `<div class="row"><span class="pill ${SEV_TONE[f.severity]}">${esc(cap(f.severity))}</span>
 <div class="grow"><div>${esc(f.title)}</div><div class="lbl small">${esc(where)}</div>${f.detail ? `<details><summary class="lbl small">details</summary><div class="small pre">${esc(f.detail)}</div></details>` : ""}</div>
-${isNew(f) ? `<span class="pill accent">New</span>` : ""}${ev ? `<img class="thumb" src="${esc(ev)}" alt="evidence" loading="lazy">` : ""}</div>`;
+${ledgerPill(ledgerOf.get(f)) ?? (isNew(f) ? `<span class="pill accent">New</span>` : "")}${ev ? `<img class="thumb" src="${esc(ev)}" alt="evidence" loading="lazy">` : ""}</div>`;
         })
         .join("")
     : `<div class="lbl small">${j ? "No findings." : "The agent hasn't judged this run yet. Scripted results are below."}</div>`;
@@ -273,7 +305,7 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
 <div class="metrics">${metrics}</div>${timeRow}</div>
 ${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
 <div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity</span></div>${findingRows}</div>
-${flowCards}${net}${notRun}${notBuilt}
+${fixedBox}${flowCards}${net}${notRun}${notBuilt}
 <div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qa-assist ${esc(run.tool)} · ${esc(run.k6 ?? "")}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");

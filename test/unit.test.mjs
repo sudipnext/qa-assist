@@ -7,6 +7,7 @@ import { afterBlocker, checkTrace, listFlows, orderFlows, parseDuration, parseFr
 import { restartPlan } from "../src/app.mjs";
 import { scrubDir } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
+import { fingerprint, fingerprintText, formatBug, normalizeText, parseBug, refreshEvidence } from "../src/knowledge.mjs";
 import { durationMs } from "../src/run.mjs";
 import { lineTail, qaEventFromLogLine, stepLine } from "../src/live.mjs";
 import { extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
@@ -502,4 +503,51 @@ test("docs: build scripts first, then run QA on frozen scripts", () => {
   assert.match(help, /--strict/);
   assert.doesNotMatch(help, /--allow-unbuilt/);
   assert.match(help, /--only <one id>/);
+});
+
+test("bug fingerprints: ids, queries, numbers, timestamps and quotes don't change them", () => {
+  assert.equal(normalizeText(`Order "A1" failed at 2026-12-20T10:00:03.123Z (id 8f3a9c21-0b6e-4c55-9d2a-1f2e3d4c5b6a)`), "order a failed at (id )");
+  assert.equal(normalizeText("GET /api/decks/65f1c0ffee12ab34cd56ef78?page=2&t=1734 → 500"), normalizeText("GET /api/decks/65f1c0ffee12ab34cd56ef99?page=9 → 502"));
+  assert.equal(normalizeText("Toast 'Saved' at 10:42:07 PM"), normalizeText('Toast "Saved" at 9:01 am'));
+  assert.equal(normalizeText("Deck clx9k2m3n0000abcd not found"), normalizeText("Deck clz1q8w7e0000wxyz not found"));
+  assert.notEqual(normalizeText("Settings 404"), normalizeText("Profile 404"));
+
+  const results = { flows: [{ id: "settings", steps: [
+    { index: 2, name: "2. Open settings", specStep: 2, error: "expected element to be visible after 10000ms: locator 'text=Settings' (req 8f3a9c21-0b6e-4c55-9d2a-1f2e3d4c5b6a)\n  at step" },
+    { index: 3, name: "3. Save", specStep: 3, error: "expected element to be visible after 10000ms: locator 'text=Settings'" },
+  ] }] };
+  const check = (o) => ({ severity: "major", category: "product-bug", source: "check", flow: "settings", step: 2, title: "Settings 404", ...o });
+  // A failed check: the spec step and the assertion's first line, not the title.
+  assert.equal(fingerprintText(check(), results), "step 2: expected element to be visible after ms: locator text=settings (req )");
+  assert.equal(fingerprint(check(), results), fingerprint(check({ title: "Settings page is a 404" }), results));
+  const other = { flows: [{ id: "settings", steps: [{ ...results.flows[0].steps[0], error: "expected element to be visible after 15000ms: locator 'text=Settings' (req 0d1c2b3a-4f5e-4a6b-8c7d-9e8f7a6b5c4d)" }, results.flows[0].steps[1]] }] };
+  assert.equal(fingerprint(check(), results), fingerprint(check(), other), "different id and timeout: same bug");
+  assert.notEqual(fingerprint(check(), results), fingerprint(check({ step: 3 }), results), "another spec step: another bug");
+  assert.notEqual(fingerprint(check(), results), fingerprint(check({ category: "visual" }), results));
+  assert.notEqual(fingerprint(check(), results), fingerprint(check({ flow: "login", step: undefined }), results));
+  assert.match(fingerprint(check(), results), /^[0-9a-f]{12}$/);
+  // Agent findings: the title, normalized.
+  const agent = (title) => ({ severity: "minor", category: "visual", source: "agent", flow: "login", title });
+  assert.equal(fingerprint(agent("Avatar broken on /profile?id=42"), results), fingerprint(agent("avatar broken on /profile?id=77&tab=1"), results));
+  assert.equal(fingerprint(agent(`Deck "Q3 plan" shows id 65f1c0ffee12ab34cd56ef78`), results), fingerprint(agent(`Deck 'Q4 plan' shows id 0011aabbccddeeff00112233`), results));
+});
+
+test("bug files: front matter round trip; the body is kept and only Evidence is refreshed", () => {
+  const meta = { id: "0a1b2c3d4e5f", title: 'Pay "button" stays disabled: true', status: "open", severity: "major", category: "product-bug", flows: ["checkout", "cart"], firstSeen: { run: "20261220-100001-abc", date: "2026-12-20T10:00:01.000Z", sha: null }, lastSeen: { run: "r2", date: "2026-12-21T10:00:01.000Z", sha: "abc" }, seenCount: 2, fixedIn: null };
+  const text = formatBug(meta, "# x\n");
+  assert.match(text, /^---\nid: "0a1b2c3d4e5f"\ntitle: "Pay \\"button\\" stays disabled: true"\nstatus: open\n/);
+  assert.match(text, /\nflows: \[checkout, cart\]\n/);
+  assert.match(text, /\nfirstSeen: \{ run: "20261220-100001-abc", date: "2026-12-20T10:00:01.000Z", sha: null \}\n/);
+  assert.deepEqual(parseBug(text), { meta, body: "# x\n" });
+  // Hand edits in plain YAML still parse.
+  assert.deepEqual(parseBug("---\nstatus: wontfix\nflows: [a, 'b']\ntitle: It's broken\n---\nbody").meta, { status: "wontfix", flows: ["a", "b"], title: "It's broken" });
+
+  const body = "# Bug\n\n## Repro\nClick Pay.\n\n## Evidence\n- `old.jpg`\n\n## Notes\nkeep me\n";
+  const next = refreshEvidence(body, ["reports/runs/r2/a.jpg"]);
+  assert.match(next, /## Repro\nClick Pay\.\n/);
+  assert.match(next, /## Evidence\n<!--[^\n]*-->\n- `reports\/runs\/r2\/a\.jpg`\n\n## Notes\nkeep me\n$/);
+  assert.doesNotMatch(next, /old\.jpg/);
+  assert.equal(refreshEvidence(next, ["reports/runs/r2/a.jpg"]), next);
+  assert.match(refreshEvidence("# Bug\n\nmy notes", ["a.jpg"]), /my notes\n\n## Evidence\n<!--[^\n]*-->\n- `a\.jpg`\n$/);
+  assert.match(refreshEvidence("# Bug\n## Evidence\n- `x`\n", ["y"]), /## Evidence\n<!--[^\n]*-->\n- `y`\n$/);
 });

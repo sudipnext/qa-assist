@@ -82,6 +82,12 @@ test("init → run → judge → report", { skip: !ready && "k6 or Chrome not in
   const html = readFileSync(path.join(runDir, "report.html"), "utf8");
   assert.ok(html.includes("Settings 404") && html.includes(">Fail<"));
   assert.ok(html.includes("spec 3: Open Export and download the CSV") && html.includes("matches spec"));
+  // Bug ledger: the finding is a new bug in qa-assist/knowledge/bugs (committed, not gitignored).
+  assert.match(rep.stdout, /bug ledger: 1 new · 0 recurring · 0 regressed · 0 fixed since last run/);
+  const ledger = JSON.parse(readFileSync(path.join(runDir, "ledger.json"), "utf8"));
+  const bugFile = path.join(repo, "qa-assist", ledger.findings[0].file);
+  assert.match(readFileSync(bugFile, "utf8"), /^---\nid: "?[0-9a-f]{12}"?\ntitle: "Settings 404"\nstatus: open\n/);
+  assert.match(qa("bugs", "--status", "open").stdout, /open +major +Settings 404 \(settings\)/);
 
   // --fail-fast: a failed soft step ends the flow; without it the flow carries on.
   writeFileSync(path.join(repo, "qa-assist", "flows", "soft.md"), "---\nid: soft\ntitle: Soft step\n---\n## Steps\n1. a soft check fails\n2. open home\n");

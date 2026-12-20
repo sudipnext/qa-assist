@@ -2,6 +2,7 @@
 // qa-assist: scripted browser QA with k6, judged by your coding agent.
 import { cmdDoctor, cmdFlows, cmdInit, cmdInstallSkill, cmdNew, cmdStamp, cmdUpdate, cmdUpgrade } from "../src/commands.mjs";
 import { cmdDiscover } from "../src/discover.mjs";
+import { cmdBugs } from "../src/knowledge.mjs";
 import { cmdReport } from "../src/report.mjs";
 import { cmdStop, cmdWatch } from "../src/live.mjs";
 import { cmdRun } from "../src/run.mjs";
@@ -20,13 +21,14 @@ Usage: qa-assist <command> [options]   (each command takes --help)
   run             start the app, run the scripts, collect screenshots + evidence
   watch [run]     what a run is doing now; --follow prints each step as it ends
   stop [run]      stop the flow that is running now (recorded as stopped, not failed)
-  report [run]    validate judgments.json and rebuild report.html
+  report [run]    validate judgments.json, rebuild report.html, update the bug ledger
+  bugs            list the bug ledger (qa-assist/knowledge/bugs): open, regressed, fixed…
   update          refresh the files qa-assist owns in this repo (lib/qa.js, AGENTS.md)
   upgrade         update the installed qa-assist itself (install.sh installs)
   install-skill   install the agent skill (Claude Code, Codex, Hermes)
 `;
 
-const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, run: cmdRun, watch: cmdWatch, stop: cmdStop, report: cmdReport, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
+const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, run: cmdRun, watch: cmdWatch, stop: cmdStop, report: cmdReport, bugs: cmdBugs, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
