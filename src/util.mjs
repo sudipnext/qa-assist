@@ -1,6 +1,6 @@
 // Shared helpers for the qa-assist CLI. Node >= 20, no dependencies.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,26 @@ export function findQaDir(start = process.cwd(), { required = true } = {}) {
   }
   if (required) throw new UsageError(`no ${QA_DIR_NAME}/qa.config.json found from ${start}; run \`qa-assist init\` in the repo root`);
   return null;
+}
+
+/** A run dir from a path, `latest` or nothing (latest). `marker`: the file a usable run dir has. */
+export function resolveRunDir(arg, { marker = "results.json" } = {}) {
+  if (arg && arg !== "latest") {
+    const p = path.resolve(arg);
+    if (!existsSync(path.join(p, marker))) throw new UsageError(`${p} is not a run dir (no ${marker})`);
+    return p;
+  }
+  const qaDir = findQaDir();
+  const latest = path.join(qaDir, "reports", "latest");
+  let target;
+  try {
+    target = path.resolve(path.dirname(latest), readlinkSync(latest));
+  } catch {
+    const txt = latest + ".txt";
+    if (existsSync(txt)) target = path.join(qaDir, "reports", "runs", readFileSync(txt, "utf8").trim());
+  }
+  if (!target || !existsSync(path.join(target, marker))) throw new UsageError("no runs yet (qa-assist/reports/latest missing); run `qa-assist run` first");
+  return target;
 }
 
 export function readJson(p, fallback = null) {

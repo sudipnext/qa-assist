@@ -11,7 +11,7 @@ export const BUG_STATUSES = ["regressed", "open", "flaky", "wontfix", "fixed"]; 
 const NOT_BUGS = new Set(["test-bug", "environment"]);
 /** Bugs a passing flow can mark fixed. */
 const FIXABLE = new Set(["open", "regressed"]);
-const FIELDS = ["id", "title", "status", "severity", "category", "flows", "firstSeen", "lastSeen", "seenCount", "fixedIn"];
+const FIELDS = ["id", "title", "status", "severity", "category", "flows", "firstSeen", "lastSeen", "seenCount", "fixedIn", "decision"];
 const EVIDENCE_NOTE = "<!-- qa-assist refreshes this list on every report: the evidence of the latest run that saw the bug -->";
 
 // ------------------------------------------------------------------ fingerprints
@@ -63,10 +63,18 @@ export function parseBug(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!m) return { meta: {}, body: text };
   const meta = {};
+  let parent = null; // a `key:` with no value, then indented `  sub: value` lines (one level of block mapping)
   for (const line of m[1].split(/\r?\n/)) {
+    const sub = parent && /^\s+([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
+    if (sub) {
+      meta[parent] = { ...(meta[parent] ?? {}), [sub[1]]: yamlValue(sub[2].trim()) };
+      continue;
+    }
     const kv = /^([A-Za-z][\w-]*):\s*(.*)$/.exec(line);
+    parent = null;
     if (!kv) continue;
     meta[kv[1]] = yamlValue(kv[2].trim());
+    if (kv[2].trim() === "") parent = kv[1];
   }
   return { meta, body: text.slice(m[0].length) };
 }
@@ -94,7 +102,7 @@ export function formatBug(meta, body) {
   return `---\n${lines.join("\n")}\n---\n${body}`;
 }
 
-function yamlScalar(v) {
+export function yamlScalar(v) {
   if (v == null) return "null";
   if (typeof v === "string") return /^[a-z][a-z0-9-]*$/.test(v) && !["null", "true", "false", "yes", "no", "on", "off"].includes(v) ? v : JSON.stringify(v);
   if (Array.isArray(v)) return `[${v.map(yamlScalar).join(", ")}]`;
@@ -162,9 +170,11 @@ export function ledgerSkipReason(run) {
 /**
  * Update knowledge/bugs from a run's validated judgments. Idempotent per run: <run>/ledger.json keeps the
  * front matter each bug had before this run touched it, so re-reporting a re-judged run starts from there.
+ * `decided`: fingerprint -> id of an active `intended` / `ignore` decision; those bugs become wontfix (and go
+ * back to open once no decision covers them).
  * Returns the ledger: { run, findings: [{ index, fingerprint, status, file } | null], fixed, counts }.
  */
-export function updateLedger({ qaDir, runDir, results, judgments }) {
+export function updateLedger({ qaDir, runDir, results, judgments, decided = new Map() }) {
   const run = results.run;
   const ledgerPath = path.join(runDir, "ledger.json");
   const dir = bugsDir(qaDir);
@@ -217,7 +227,7 @@ export function updateLedger({ qaDir, runDir, results, judgments }) {
       const meta = {
         id: hit.id,
         title: String(f.title),
-        status: f.category === "flaky" ? "flaky" : "open",
+        status: decided.has(hit.id) ? "wontfix" : f.category === "flaky" ? "flaky" : "open",
         severity: f.severity,
         category: f.category,
         flows: [...hit.flows].sort(),
@@ -225,6 +235,7 @@ export function updateLedger({ qaDir, runDir, results, judgments }) {
         lastSeen: seenAt,
         seenCount: 1,
         fixedIn: null,
+        ...(decided.has(hit.id) ? { decision: decided.get(hit.id) } : {}),
       };
       const existing = bugs.get(hit.id);
       const body = existing?.body ?? newBody(String(f.title));
@@ -236,6 +247,13 @@ export function updateLedger({ qaDir, runDir, results, judgments }) {
       hit.status = "regressed";
       m.status = "regressed";
     } else hit.status = "recurring";
+    if (decided.has(hit.id)) {
+      m.status = "wontfix";
+      m.decision = decided.get(hit.id);
+    } else if (m.status === "wontfix" && m.decision) {
+      m.status = "open"; // its decision expired or was deleted
+      delete m.decision;
+    }
     m.severity = f.severity;
     m.flows = [...new Set([...(m.flows ?? []), ...hit.flows])].sort();
     m.seenCount = (Number(m.seenCount) || 0) + 1;
@@ -305,7 +323,12 @@ export function ledgerMarkdown(ledger, findings) {
 
 /** Put the ledger block into an existing report.md (replacing an earlier one); returns the new text. */
 export function withLedgerBlock(md, block) {
-  const re = /<!-- qa-assist:ledger[\s\S]*?<!-- \/qa-assist:ledger -->/;
+  return withBlock(md, block, "ledger");
+}
+
+/** Put a `<!-- qa-assist:<name> -->` block into Markdown (replacing an earlier one), before "Full report:" or at the end. */
+export function withBlock(md, block, name) {
+  const re = new RegExp(`<!-- qa-assist:${name}[\\s\\S]*?<!-- \\/qa-assist:${name} -->`);
   if (re.test(md)) return md.replace(re, () => block);
   const full = /^Full report:/m.exec(md);
   if (full) return `${md.slice(0, full.index)}${block}\n\n${md.slice(full.index)}`;
