@@ -548,7 +548,16 @@ test("docs: Playwright engine, k6 only in migration notes", () => {
     assert.ok(doc.includes("legacy-k6"), `${rel}: legacy-k6`);
     assert.ok(doc.includes("show-trace"), `${rel}: show-trace`);
   }
-  assert.match(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), /^## 0\.6\.0 \(unreleased\)$/m);
+  const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
+  assert.match(changelog, /^## 0\.6\.0$/m);
+  assert.ok(!changelog.includes("(unreleased)"));
+  assert.equal(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version, "0.6.0");
+  // 0.6 features are documented; NOTES.md only survives as a migration note.
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const want of ["qa-assist crawl", "qa-assist recall", "qa-assist decide", "knowledge --check", "accessibility"]) assert.ok(doc.includes(want), `${rel}: ${want}`);
+    for (const line of doc.split("\n").filter((l) => l.includes("NOTES.md"))) assert.match(line, /lessons\.md|leftover|moves `NOTES\.md` to$/, `${rel}: ${line}`);
+  }
 });
 
 test("bug fingerprints: ids, queries, numbers, timestamps and quotes don't change them", () => {
