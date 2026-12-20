@@ -534,3 +534,18 @@ test("docs: build scripts first, then run QA on frozen scripts", () => {
   assert.doesNotMatch(help, /--allow-unbuilt/);
   assert.match(help, /--only <one id>/);
 });
+
+test("docs: Playwright engine, k6 only in migration notes", () => {
+  const root = path.join(here, "..");
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qa-assist/README.md", "templates/qa-assist/flows/_template.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    for (const gone of ["flowOptions", "--vus", "--duration 2m", "k6 browser", "__ENV", "grafana.com"]) assert.ok(!doc.includes(gone), `${rel}: ${gone}`);
+    assert.ok(doc.includes(".flow.mjs"), `${rel}: .flow.mjs`);
+  }
+  for (const rel of ["skills/qa-assist/SKILL.md", "docs/GUIDE.md", "README.md"]) {
+    const doc = readFileSync(path.join(root, rel), "utf8");
+    assert.ok(doc.includes("legacy-k6"), `${rel}: legacy-k6`);
+    assert.ok(doc.includes("show-trace"), `${rel}: show-trace`);
+  }
+  assert.match(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), /^## 0\.6\.0 \(unreleased\)$/m);
+});

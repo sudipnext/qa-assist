@@ -1,12 +1,13 @@
 ---
 name: qa-assist
-description: "Browser QA for any web app with k6 scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'build scripts' / 'build <flow>', or to add/update a QA flow. You write k6 browser scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
+description: "Browser QA for any web app with Playwright scripts that you write and judge. Use when the user asks to set up QA or qa-assist in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'build scripts' / 'build <flow>', or to add/update a QA flow. You write Playwright flow scripts from the team's plain-language flows, run them with the qa-assist CLI, review every screenshot yourself and write the report."
 ---
 
 # qa-assist
 
 The repo's QA lives in `qa-assist/`. People write **what** to test in `qa-assist/flows/*.md`; you write the
-k6 scripts, run them with the `qa-assist` CLI, judge the screenshots and write the report.
+Playwright flow scripts (`qa-assist/scripts/<id>.flow.mjs`), run them with the `qa-assist` CLI, judge
+the screenshots and write the report.
 
 Work it out yourself and ask the user as little as possible: discover from the repo, pick a sensible
 default, act, and say what you chose in your next summary.
@@ -41,11 +42,14 @@ Building scripts and running QA are separate, and scripts are built only when th
 - **"build scripts"** / "build <flow>" → section C. All the script work happens here: read the app,
   write, run the flow alone (`qa-assist run --only <id> --fail-fast`), watch, fix,
   `qa-assist stamp <id>`, rerun. Build what's new (`missing-script`), `stale` or `drift`, and any
-  script the user says broke.
+  script the user says broke. A `legacy-k6` flow (a `scripts/<id>.k6.js` from qa-assist < 0.6) is
+  rewritten as `scripts/<id>.flow.mjs` on `lib/qa.mjs`: mostly mechanical, same steps and locators;
+  then stamp it and delete the `.k6.js` file.
 - **"run QA"** / "start QA" once set up → section D: run the built scripts and report. A QA run never
   builds or fixes anything and asks nothing mid-run. `qa-assist run` goes ahead with the built (`ok`)
   flows and skips the rest: `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as
-  `spec changed, rebuild`. It exits non-zero only on real failures (`--strict` makes unbuilt flows fail
+  `spec changed, rebuild`, `legacy-k6` as `k6 script, rebuild for Playwright`. It exits non-zero only
+  on real failures (`--strict` makes unbuilt flows fail
   the gate, for CI). The run, `summary.md`, `report.html`, `qa-assist report` and your `report.md` end
   with one line: `Not built: <ids>. Say "build scripts" to build them.` The scripts are frozen: **one**
   run, no `--fail-fast`, no script edits, no reruns to get a pass. After it: screenshot review, triage,
@@ -115,7 +119,9 @@ While a script is new or being fixed (building it, never during a QA run), don't
    (`<run>/live.md` has the current flow, step, last failure and newest screenshot).
 3. Open each new step screenshot with your image tool as it appears and compare it with what the step
    expects.
-4. When a step is wrong because of the script (wrong element, wrong page, a required choice not made,
+4. When a step fails, read its FAILED screenshot and error; for more, open the flow's Playwright trace
+   (`npx playwright show-trace <run>/traces/<flow>.zip`, kept for every flow that failed).
+   When a step is wrong because of the script (wrong element, wrong page, a required choice not made,
    waiting on the wrong thing): `qa-assist stop latest`, fix the script, `qa-assist stamp <id>`, rerun
    that flow.
 5. Once the script behaves, run that flow once more without `--fail-fast` to confirm it.

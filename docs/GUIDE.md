@@ -7,24 +7,22 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
 
 ## 1. Once per machine
 
-1. **k6** (version 1.0 or newer):
-   - Ubuntu/Debian: see <https://grafana.com/docs/k6/latest/set-up/install-k6/> (apt repo), then `k6 version`
-   - macOS: `brew install k6`
-   - Windows: `winget install k6 --source winget`
-2. **Chrome or Chromium.** k6 finds Google Chrome automatically. For any other browser, set
-   `browser.executablePath` in `qa.config.json` later.
-3. **Node 20+** (`node -v`).
-4. **qa-assist itself**, with no npm or npx needed:
+1. **Node 20+** (`node -v`) and git.
+2. **qa-assist itself**, with no global npm install:
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/sudipnext/qa-assist/main/install.sh | sh
    ```
 
-   This clones the tool to `~/.qa-assist` and links a `qa-assist` command into `~/.local/bin`. That
-   command runs with Node ≥ 20, finding nvm installs too, or with Bun. It also installs the agent skill
+   This clones the tool to `~/.qa-assist`, installs its one dependency there (Playwright, pinned in
+   `package.json`) and links a `qa-assist` command into `~/.local/bin`. That command runs with Node ≥ 20, finding nvm installs too, or with Bun. It also installs the agent skill
    into `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills` and `~/.agents/skills`, which teaches the
    agents what "start QA" means. Restart your agent afterwards so it picks the skill
    up. Check with `qa-assist --help`.
+3. **A browser.** `install.sh` installs Playwright's Chromium unless it, or a system Chrome/Chromium,
+   is already there. qa-assist uses, in order: `browser.executablePath` in `qa.config.json`, Playwright's
+   Chromium, then a system Chrome/Chromium (`google-chrome`, `chromium`, …). No browser at all? Run
+   `npx playwright install chromium`. `qa-assist doctor` prints the browser it will use.
 
    Prefer npx? Every `qa-assist …` command below also works as `npx -y github:sudipnext/qa-assist …`.
 
@@ -40,7 +38,7 @@ and day-to-day use. You talk to your coding agent (Claude Code, Codex, Hermes…
    The agent works out what it can from the repo and asks you **once**. Before its first reply it:
 
    - runs `qa-assist init --link-agents`, which creates `qa-assist/` (`qa.config.json`: how to reach
-     your app; `flows/`: what to test; `scripts/`: k6 scripts, written later; `fixtures/`; `reports/` and
+     your app; `flows/`: what to test; `scripts/`: Playwright flow scripts, written later; `fixtures/`; `reports/` and
      `.env.qa`, both gitignored) and adds a one-line pointer to it in your `AGENTS.md` / `CLAUDE.md`;
    - finds **where to test**: an app already running on your machine (`qa-assist discover`, read-only,
      lists local ports that answer HTTP with their page title), else the start command your repo
@@ -91,11 +89,11 @@ qa-assist doctor
 | `app.restart` | `docker compose restart web` | optional: how flows with `restart: before` restart the app; empty = `app.stop` then `app.start` |
 | `app.healthPath` | `/api/health` | a cheap URL that answers once the app is ready |
 | `app.logs` | `docker compose logs --no-color --since 30m web` | its output is saved as `app.log` in each run, for triage |
-| `browser.headed` | `false` | `true` shows the browser window on every functional run; `run --headed` / `--headless` override it once. Load runs are always headless |
+| `browser.headed` | `false` | `true` shows the browser window on every run; `run --headed` / `--headless` override it once |
+| `browser.executablePath` | `/usr/bin/google-chrome` | optional: the Chrome/Chromium to use instead of Playwright's Chromium |
 | `maskSelectors` | `["#api-key-field"]` | extra fields to black out in screenshots (password and key-like inputs are masked already) |
 | `ignoreRequests` | `["/favicon.ico", "analytics"]` | failed requests to leave out of the evidence |
 | `flowTimeout` | `10m` | maximum time for one flow (a flow's own `timeout:` overrides it) |
-| `load` | `{ "vus": 5, "duration": "1m" }` | defaults for `run --load` |
 
 </details>
 
@@ -104,8 +102,9 @@ qa-assist doctor
 ## 3. Writing flows
 
 A flow is one Markdown file in `qa-assist/flows/`, describing **one whole user journey**, start to
-finish, in plain language. You own these files. The agent turns each into `qa-assist/scripts/<id>.k6.js`
-and keeps the script in sync whenever you edit the flow.
+finish, in plain language. You own these files. The agent turns each into
+`qa-assist/scripts/<id>.flow.mjs` (a Playwright script on `qa-assist/lib/qa.mjs`) and keeps the script
+in sync whenever you edit the flow.
 
 There are two ways to get one:
 
@@ -213,7 +212,6 @@ Say any of these to your agent in the repo:
 | "Quick smoke test" | `--tag smoke` |
 | "QA it and let me watch" | `--headed` for this run: you see the browser |
 | "QA it without the window" | `--headless` for this run |
-| "Load test the smoke flows with 20 users for 2 minutes" | `--load --tag smoke --vus 20 --duration 2m` |
 
 Headed or headless by default comes from `browser.headed` in `qa.config.json` (asked once at setup).
 `QA_HEADED=1` / `QA_HEADED=0` in your shell or `.env.qa` overrides it too. On Linux a headed browser needs
@@ -241,7 +239,8 @@ its results can't be "fixed" mid-run.
    refreshes those scripts (see *Scripts follow your flow* below).
 2. It runs each new script on its own (`qa-assist run --only <id> --fail-fast`), watching it live (see
    *Watching a run* below). When the script is wrong (a selector, timing, a missed choice) it looks at
-   the screenshot and the app's source, fixes the script, stamps it and reruns that flow, up to 5 times.
+   the screenshot, the flow's Playwright trace and the app's source, fixes the script, stamps it and
+   reruns that flow, up to 5 times.
    A failure that is the app's stays a failure: that's a finding for the QA run, not something to fix.
 3. **Paid or slow flows are built cheaply.** The agent reads your repo before the first run and maps
    every step of the flow to the real page and element (with a step → element map in the script's
@@ -258,9 +257,9 @@ its results can't be "fixed" mid-run.
    the rest: no script, unstamped, `drift` or no spec as `not built`, `stale` as `spec changed,
    rebuild`. Skipped flows don't fail the run (exit 0 unless a check really failed); in CI, `--strict`
    makes them fail the gate.
-2. `qa-assist run` starts the app if needed and runs every script once in Chrome (headless unless you
-   chose headed), which takes seconds per flow. A failing flow doesn't stop the others. It records a
-   screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
+2. `qa-assist run` starts the app if needed and runs every script once in Chromium with Playwright
+   (headless unless you chose headed), which takes seconds per flow. A failing flow doesn't stop the
+   others. It records a screenshot, URL, visible text, console errors and failed requests for every step, prints a line per
    step as it ends, and ends with the wall-clock time per flow and in total. No `--fail-fast`, no script
    edits, no reuse switch and no reruns to get a pass: if a script or flow file changes during the run, the run is marked
    not frozen and the report warns "scripts changed during the run". Flows that change a setting put it
@@ -362,7 +361,15 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 - **The agent learns things** about your app (slow pages, a tour popup to dismiss) and writes them in
   `qa-assist/NOTES.md`. Commit that file too.
 - **New qa-assist version:** `qa-assist upgrade` updates the tool, then `qa-assist update` in a repo
-  refreshes its `lib/qa.js` and `AGENTS.md`. Your flows and scripts are left alone.
+  refreshes its `lib/qa.mjs` and `AGENTS.md`. Your flows and scripts are left alone.
+- **Coming from qa-assist 0.5 (k6)?** Run `qa-assist update`: it installs `lib/qa.mjs` and removes the
+  k6 runtime `lib/qa.js`. Old k6 scripts (`scripts/<id>.k6.js`) show as `legacy-k6` in `qa-assist
+  flows`, and QA runs skip them as `k6 script, rebuild for Playwright`. Say "build scripts" and the agent
+  rewrites them as `scripts/<id>.flow.mjs` (mostly mechanical: the same steps and locators), stamps them
+  and deletes the `.k6.js` files. Load mode (`run --load`) is gone.
+- **Why did a flow fail?** A failed flow keeps a Playwright trace in the run dir, `traces/<flow>.zip`:
+  `npx playwright show-trace <run>/traces/<flow>.zip` replays it action by action, with the DOM,
+  network and console at each one.
 - **CI:** `qa-assist run` exits `0` or `1` from the scripted checks alone, so CI
   can gate on it. Judging needs an agent, so do it locally or in an agent CI job.
 
@@ -372,7 +379,9 @@ Disagree with a finding? Tell the agent: *"F2 isn't a bug, the avatar is optiona
 |---|---|
 | `run` exits 3, "app did not become healthy" | read `app-start.log` in the run dir; check `app.start`, `app.healthPath`, `startTimeoutSec` |
 | a flow is **skipped** | its `requires` names aren't set in `.env.qa`; `qa-assist doctor` lists what's missing |
-| "no Chrome/Chromium found" | install Chrome, or set `browser.executablePath` in `qa.config.json` |
+| "no Chromium found" | `npx playwright install chromium`, or install Chrome/Chromium, or set `browser.executablePath` in `qa.config.json` |
+| `doctor`: "Playwright doesn't resolve" | the tool's dependencies aren't installed: run the `npm install --omit=dev --prefix …` command it prints (or `qa-assist upgrade`) |
+| a flow is `legacy-k6` | a k6 script from qa-assist < 0.6; say "build scripts" to rewrite it for Playwright |
 | a script is `stale` | the flow changed; ask the agent to refresh it (or `qa-assist stamp <id>` if the script is still right) |
 | the report ends with "Not built: …" | those flows have no built script (new, `stale`, `drift`, unstamped), so the QA run skipped them. Say "build scripts" to build them. In CI, `run --strict` fails the gate on them instead. `--only <one id>` runs a single flow whatever its state |
 | the report warns "scripts changed during the run" | a script or flow file changed while it ran, so the results may not come from the saved scripts; run QA again |
