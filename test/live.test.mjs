@@ -329,7 +329,7 @@ test("--env: passed to the script and recorded; secret-looking and reserved keys
     assert.match(summary, /\*\*Warning:\*\* build run \(reused state\): QA_REUSE_DECK=d1 skipped the steps that create it; not a QA result/);
     assert.doesNotMatch(summary, /- Frozen:/);
     const html = read(path.join(t.latest(), "report.html"));
-    assert.ok(html.includes("<title>Build run (reused state): ") && html.includes("QA_REUSE_DECK=d1 skipped the steps"));
+    assert.ok(html.includes("<title>QAGaze build run (reused state): ") && html.includes("QA_REUSE_DECK=d1 skipped the steps"));
     const rep = await run(t.repo, "report");
     assert.match(rep.out, /warning: build run \(reused state\): QA_REUSE_DECK=d1/);
   } finally {
