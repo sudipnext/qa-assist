@@ -2,7 +2,7 @@
 # QA playbook for agents
 
 You are this repo's QA engineer. People describe **what** to test in `flows/*.md`. You turn each flow into
-a k6 browser script, run the scripts with the qa-assist CLI, **look at every screenshot yourself**, judge
+a Playwright flow script, run the scripts with the qa-assist CLI, **look at every screenshot yourself**, judge
 what you see, triage failures and write the report. The CLI only records facts; the judgment is yours.
 
 Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.config.json` → `cli` says
@@ -11,8 +11,8 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
 | Owner | Files |
 |---|---|
 | People | `flows/*.md`, `qa.config.json`, `.env.qa`, `fixtures/` |
-| You | `scripts/*.k6.js`, `NOTES.md`, `reports/runs/<id>/judgments.json` and `report.md` |
-| qa-assist | `AGENTS.md`, `lib/qa.js`, `flows/_template.md`, everything else in a run dir |
+| You | `scripts/*.flow.mjs`, `NOTES.md`, `reports/runs/<id>/judgments.json` and `report.md` |
+| qa-assist | `AGENTS.md`, `lib/qa.mjs`, `flows/_template.md`, everything else in a run dir |
 
 ## Hard rules
 
@@ -39,8 +39,8 @@ Paths below are relative to this folder (`qa-assist/`). Run the CLI as `qa.confi
    the start (section 0); the only other checkpoint is one yes for the drafted flow set (section B).
 7. **Two commands: "build scripts" and "run QA".** Scripts are built only when the user asks.
    - **"build scripts"** / "build <flow>" → section C: write, watch, fix, `qa-assist stamp`. Build new
-     flows (`missing-script`), `stale` and `drift` ones, `unstamped` ones, and any script the user says
-     broke.
+     flows (`missing-script`), `stale` and `drift` ones, `unstamped` ones, `legacy-k6` ones, and any
+     script the user says broke.
    - **"run QA"** / "start QA" once set up → section D: run the built scripts and report. A QA run never
      builds or fixes anything and asks nothing mid-run. Flows that aren't built are skipped and listed
      with one line: `Not built: <ids>. Say "build scripts" to build them.`
@@ -110,7 +110,7 @@ ask; report what you picked.
    Use the app's own names in flows (`requires`) and scripts (`env.require("TEST_EMAIL")`); don't invent
    a prefix or rename them. A missing name doesn't block anything: the flows that need it are skipped.
 3. **Browser.** `browser.headed` in `qa.config.json`: `false` (headless, the default) or `true` (a visible
-   window). Set it from the user's answer; never ask again once it's set. Load runs are always headless.
+   window). Set it from the user's answer; never ask again once it's set.
 4. `qa-assist doctor` until it says **ready** (warnings are fine). Fix what you can yourself (base URL,
    health path, start command); only what only the user can do goes to them.
 
@@ -149,8 +149,16 @@ flow they ask for, or first-time setup (section 0). A QA run (section D) never b
 
 `qa-assist flows` lists every flow in run order (`after`, ties by id) with its script state:
 `ok` · `missing-script` · `stale` (spec changed since the script was written) · `unstamped` · `drift`
-(the script's steps no longer match the spec's numbered steps; the reasons are listed under it); plus
-`after`, `restart` and `timeout` when a flow sets them.
+(the script's steps no longer match the spec's numbered steps; the reasons are listed under it) ·
+`legacy-k6` (only a `scripts/<id>.k6.js`, a k6 script from qa-assist < 0.6); plus `after`, `restart`
+and `timeout` when a flow sets them.
+
+**`legacy-k6`: convert it.** Rewrite `scripts/<id>.k6.js` as `scripts/<id>.flow.mjs` with the script
+template below. It's mostly mechanical: keep the steps, titles, locators and assertions; import from
+`../lib/qa.mjs`; move `flowOptions({ timeout })` into `flow(title, fn, { timeout })` and drop `export
+const options`; a file the app downloads on a click can now use `download()`. Then stamp it, delete
+the `.k6.js` file and run it watched like any other build (steps 4-5). While both files exist the
+`.flow.mjs` is used and the `.k6.js` is ignored.
 
 **Review the flow set first** when it already exists (the user's flows, or an older set): flows that
 share state or are steps of one user task (one creates what the next looks for, "open the newest X")
@@ -170,7 +178,7 @@ the set):
    find selectors.
 3. **Intent before code.** First restate each numbered spec step as: the user action · where it happens
    (page and element) · the observable result that proves it worked (from "What good looks like" /
-   "Watch for"). Then write `scripts/<id>.k6.js` from that, with the runtime API below:
+   "Watch for"). Then write `scripts/<id>.flow.mjs` from that, with the runtime API below:
    - **One `step()` per numbered spec step**, titled with the same number and in the spec's order: spec
      `3. Generate the deck` → `step("3. Generate the deck", …)`. Sub-checks go inside it. Helper steps
      the spec doesn't describe (sign in first, put a setting back) start with `setup:` or `0.`.
@@ -204,8 +212,9 @@ the set):
 
    Paid flows: watch them closely, so a broken script doesn't spend credits on later steps.
 5. **Every failure: diagnose, then fix or report.** Don't stop at the first red run.
-   - Look at the evidence before deciding anything: the FAILED screenshot (vision), the k6 error, the
-     step's notes, `app.log`. Say what the screen actually shows (toast text, field values, the URL).
+   - Look at the evidence before deciding anything: the FAILED screenshot (vision), the error, the
+     step's notes, `app.log`, and the flow's Playwright trace (`traces/<flow>.zip` in the run dir) when the
+     screenshot doesn't explain it. Say what the screen actually shows (toast text, field values, the URL).
    - Check the script's assumption against the app source: the selector, which element it really matches
      (e.g. a `hasText: "English"` filter also matches "Auto (English)"; use an exact match), app limits
      and validation (max files, required fields), what the UI needs before the next action (a choice,
@@ -246,11 +255,10 @@ recreates the costly state spends the user's money or time, so:
 ### Script template
 
 ```js
-import { flow, flowOptions, step, expect, env, fixture, upload, artifact, snap, note, skip, api } from "../lib/qa.js";
+import { flow, step, expect, env, fixture, upload, download, artifact, snap, note, skip, api } from "../lib/qa.mjs";
 // Not automated (judged on the screenshots): "the header shows the user's avatar, not initials"
 
-export const options = flowOptions({ timeout: "5m" });
-const report = fixture("../fixtures/report.pdf"); // files for upload: top level only
+const report = fixture("../fixtures/report.pdf"); // a file for upload, read once
 
 export default flow("User can sign in and sign out", async ({ page }) => {
   if (!env.has("TEST_EMAIL", "TEST_PASSWORD")) skip("TEST_EMAIL / TEST_PASSWORD not set");
@@ -266,7 +274,7 @@ export default flow("User can sign in and sign out", async ({ page }) => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(/\/dashboard/, { timeout: 15000 });
   }, { expect: "Dashboard with the user's name in the header, no error toast" });
-});
+}, { timeout: "5m" }); // this flow's time limit (default: the flow's `timeout:` front matter, else flowTimeout)
 ```
 
 Env names (`TEST_EMAIL` above) are examples: use the names from the app's env, as listed in the flow's
@@ -274,28 +282,30 @@ Env names (`TEST_EMAIL` above) are examples: use the names from the app's env, a
 
 Step titles start with the spec step's number (`"1. …"`), or `setup:` / `0.` for helper steps.
 
-Runtime API (`lib/qa.js`, k6 browser underneath; the page API is close to Playwright's):
+Runtime API (`lib/qa.mjs`; `page`, `context` and `expect` are Playwright's own):
 
 | Helper | Use |
 |---|---|
-| `flowOptions({ timeout })` | `export const options`; handles functional vs `--load` mode |
-| `flow(title, async ({ page, context, env, api }) => …)` | `export default`; one fresh browser context |
+| `flow(title, async ({ page, context, browser, env, api }) => …, { timeout, viewport })` | `export default`; one fresh browser context (with `baseURL`, so `page.goto("/login")` works too). `timeout`: `"5m"`, `"90s"` or ms |
 | `step(name, fn, { expect, screenshot, soft, skip })` | runs `fn`, then a masked screenshot written the moment the step ends (`screens/<flow>/NN-<step>.jpg`, `NN-<step>-FAILED.jpg` when it failed; the viewport, as a JPEG) + URL, title, visible text, console errors, failed requests. A throw fails the step and stops the flow (`soft: true` continues, except with `run --fail-fast`). `screenshot: "full"` (the whole page) or `false`. `skip: "<reason>"` records the step as skipped without running `fn` and the flow goes on (a reuse switch); `skip()` inside a step skips the whole flow |
-| `expect(locator).toBeVisible / toBeHidden / toHaveText / toContainText / toHaveValue / toHaveCount(n, { atLeast }) / toBeEnabled / toBeDisabled / not.*` | polling assertions (default 10 s, `{ timeout }`) |
-| `expect(page).toHaveURL(re) / toHaveTitle(re) / not.toHaveURL(re)` | |
-| `expect(value).toBe / toEqual / toBeTruthy / toContain / toMatch / toBeGreaterThan…` | plain values |
+| `expect(locator)…`, `expect(page)…`, `expect(value)…` | Playwright's `expect`: every web-first assertion (`toBeVisible`, `toHaveText`, `toHaveCount`, `toHaveURL`, `not.*`…; they retry, default 10 s, `{ timeout }`) and plain-value matcher. Not `toHaveScreenshot` / `toMatchAriaSnapshot` (they need Playwright's test runner) |
+| `expect.soft(…)` | a failure is recorded and the step goes on; the step then fails, but the flow continues (not with `run --fail-fast`) |
+| `expect.poll(async () => …).toBe(…)` | retry a function until its value matches (a job's status from `api.json`) |
 | `env.url(path)`, `env.get(name, fallback)`, `env.require(name)`, `env.has(...names)` | base URL + `.env.qa` values |
 | `skip(reason)` | stop the flow as skipped (missing key, feature off) — not a failure |
 | `snap(label)` | an extra screenshot mid-step (a menu, a toast) |
 | `note(text)` | a fact for the reviewer (created record id…) |
-| `fixture(path)` + `upload(page, "input[type=file]", file)` | file uploads (`fixture` at top level only) |
-| `artifact(name, url)` | the runner downloads a file the app produced (export, CSV) into the run dir with the browser's session |
-| `api.get / post / json(path)` | k6/http calls with the browser's cookies |
+| `fixture(path)` + `upload(page, target, files)` | file uploads: `target` is a CSS selector or a locator for the `<input type=file>`, `files` a `fixture()`, a path relative to the script, or a list (`setInputFiles` underneath) |
+| `download(name, async (page) => …)` | clicks something that makes the browser download a file, waits for it and saves it as `artifacts/<flow>/<name>`; returns that path |
+| `artifact(name, url)` | fetches a file the app produced (export, CSV) with the browser's cookies into `artifacts/<flow>/<name>`; returns the path, or undefined when the request failed (recorded; the step goes on) |
+| `api.get / post / put / patch / delete / json(path)` | HTTP calls on the browser context (`context.request`), sharing its cookies; responses are `{ status, ok, url, headers, body, json() }` |
 
-k6 browser notes: Chromium only; `locator.setInputFiles` doesn't exist (use `upload`); there are no
-download events (use `artifact`); `page.waitForURL`, `getByRole/Label/Text/TestId/Placeholder`,
-`locator.count/nth/first/filter/waitFor` all work. Password and key-like inputs (and `[data-qa-mask]`,
-plus `qa.config.json` `maskSelectors`) are blacked out before every screenshot.
+Playwright notes: Chromium only. The script runs under qa-assist's harness, not Playwright's test
+runner: no `test()`, fixtures or config file; the whole Playwright page and locator API works.
+A flow that failed (a soft failure included) keeps its trace in the run dir, `traces/<flow>.zip`:
+`npx playwright show-trace <run>/traces/<flow>.zip` shows every action with the DOM, network and
+console at that moment, grouped by step. Password and key-like inputs (and `[data-qa-mask]`, plus
+`qa.config.json` `maskSelectors`) are blacked out before every screenshot.
 
 ## D. Running QA ("run QA", "start QA" once set up, "QA this branch")
 
@@ -308,7 +318,8 @@ never changes a result.
 1. `qa-assist doctor`. Fix setup problems yourself (section A). If something only the user can do is
    missing (a key, a manual sign-in), don't stop: the flows that need it are skipped; say so in the reply.
 2. Don't build anything. `qa-assist run` goes ahead with the built (`ok`) flows and skips the rest:
-   `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as `spec changed, rebuild`.
+   `missing-script`, `unstamped`, `drift`, `no-spec` as `not built`, `stale` as `spec changed, rebuild`,
+   `legacy-k6` as `k6 script, rebuild for Playwright`.
    They are listed at the end of the run and the report (`Not built: <ids>. Say "build scripts" to build
    them.`); they don't fail the run (in CI, `--strict` makes them fail the gate). If you want to add a
    new flow they haven't seen, draft it and list it in the report for approval; don't hold the run for
@@ -325,7 +336,7 @@ never changes a result.
    usage/config · `3` the app didn't come up (read `app-start.log` in the run dir; fix the config if
    that's the cause and rerun, else report and stop).
 5. **One run is the result.** Diagnose every failed or errored flow from its evidence (the FAILED
-   screenshot, the k6 error, the step's notes, `app.log`, the app source), as in section C step 5, but
+   screenshot, the error, the step's notes, `app.log`, the trace in `traces/<flow>.zip`, the app source), as in section C step 5, but
    don't fix anything: each failure is one of
    - **failed because of the app**: a finding, with the screenshot and error as evidence;
    - **the script's fault** (the app changed, a selector out of date, a wrong assumption): `test-bug`,
