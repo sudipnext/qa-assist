@@ -43,9 +43,16 @@ What you get:
   page errors, with no scripts at all. The agent runs it once at setup.
 - **Accessibility checks** (axe-core) after every step, and **page budgets** for console errors, failed
   requests, LCP and CLS. Both warn by default; set them to fail the gate.
+- **A plan first** (`qagaze plan`): what will be tested, what each flow does to data, what's skipped and why,
+  and what isn't covered yet. You pick once how much QA may change: `read-only`, `standard` or `full`.
+- **Findings a developer can act on**: impact, steps, expected vs actual, likely cause and fix, with the
+  screenshots, sorted into "Fix before release" and "Polish and questions", plus a checklist of what was
+  checked and what wasn't.
+- **A dashboard** (`qagaze dashboard`): a local page to watch a run live, approve the plan, switch flows off,
+  set a finding's priority, mark a false positive and message your agent.
 - **A bug ledger** (`knowledge/bugs/`): each finding is tracked across runs as new, recurring, regressed
-  or fixed. **Decisions** (`qagaze decide`) record "that's intended" once, so the finding stops
-  coming back. **Recall** (`qagaze recall`) gives the agent a short brief per flow instead of the
+  or fixed. **Decisions** (`qagaze decide`) record "that's intended" or "that's a false positive" once, so
+  the finding stops coming back. **Recall** (`qagaze recall`) gives the agent a short brief per flow instead of the
   whole store.
 
 No separate LLM API key is needed. The agent you already use is the judge.
@@ -65,8 +72,8 @@ No separate LLM API key is needed. The agent you already use is the judge.
 |---|---|
 | **You** | `flows/*.md`: what to test and what good looks like · `qa.config.json` · `.env.qa` · `fixtures/` |
 | **Agent** | `scripts/*.flow.mjs` (generated from flows) · each run's `judgments.json` and `report.md` |
-| **Shared** | `knowledge/`: the agent writes it (flow notes, lessons, the Repro / Root cause of each bug), you review it in PRs; QAGaze owns the bug files' front matter and writes decisions through `qagaze decide` |
-| **QAGaze** | `AGENTS.md` (the agent's playbook) · `lib/qa.mjs` (the flow runtime) · everything else in a run dir |
+| **Shared** | `knowledge/`: the agent writes it (flow notes, lessons, the Repro / Root cause of each bug), you review it in PRs; QAGaze owns the bug files' front matter (priorities through `qagaze triage`) and writes decisions through `qagaze decide` |
+| **QAGaze** | `AGENTS.md` (the agent's playbook) · `PRACTICES.md` (how it tests, like a QA engineer) · `lib/qa.mjs` (the flow runtime) · everything else in a run dir |
 
 Scripted checks decide pass/fail (the **gate**). The agent's judgment decides the **verdict**: pass, pass
 with issues, fail or inconclusive. The CLI refuses a "pass" verdict on a red gate, so an agent can't turn a
@@ -105,8 +112,8 @@ Step-by-step walkthrough, including how to write flows: [docs/GUIDE.md](docs/GUI
    and `.env.qa`), finds your app (already running on localhost via the read-only `qagaze discover`,
    or the start command your repo documents), and drafts a few flows.
 2. It runs `qagaze crawl` once (every page it can reach signed out) and sends **one** message: what
-   it set up, the crawl's top findings, the drafted flows, and the few questions only you can
-   answer: **headed or headless browser** (headless if you don't care; saved as `browser.headed`), the
+   it set up, the crawl's top findings, the drafted flows with **the plan**, and the few questions only you
+   can answer: the **QA mode** (how much it may change, below), **headed or headless browser** (headless if you don't care; saved as `browser.headed`), the
    env names to copy into `.env.qa`, and anything serious (a shared or deployed environment, a paid
    provider). Reply "go" or say what to change. That one answer approves the whole flow set.
 3. It **builds the scripts** (writes them, runs each one alone, fixes and reruns its own script
@@ -122,9 +129,29 @@ After that, two things to say:
   report ends with `Not built: <ids>. Say "build scripts" to build them.` A script that broke because
   the app changed is reported as *needs rebuild*, for the next "build scripts".
 
-Tell it a finding is intended or not worth fixing and it records that with `qagaze decide` right
-away; the finding moves to "Accepted by decisions" in later reports. Say **"crawl"** (or "check every
-page") to crawl again.
+Tell it a finding is intended, a false positive or not worth fixing and it records that with `qagaze
+decide` right away; the finding moves to "Accepted by decisions" in later reports. Tell it what's urgent and
+it sets the priority (`qagaze triage`), which stays with the bug. Say **"crawl"** (or "check every page") to
+crawl again.
+
+**Follow along and steer:** `qagaze dashboard` opens a local page (only on your machine, with a key in its
+link) with the plan, the live run and the findings. What you click there is applied at once with the same
+commands; what you write there reaches the agent at its next turn.
+
+**How much QA may change** is one setting, `mode` in `qa.config.json`:
+
+| Mode | QA may |
+|---|---|
+| `read-only` | browse, and sign in with accounts you gave; nothing created, changed or deleted |
+| `standard` (default) | also create, change and delete its own test data through the app, and clean up |
+| `full` | also sign up test accounts, and seed or reset a local database with your repo's own dev tools |
+
+Each flow says what it does (`data: read`, `write` or `setup` in its front matter; `write` when it doesn't
+say) and `qagaze run` skips the flows the mode doesn't allow.
+
+**App runs somewhere else?** `--url <base>` on `doctor`, `plan`, `crawl` and `run` tests that copy (your own
+localhost, a preview, staging) without changing the config; QAGaze then starts and stops nothing. When the
+app can't run where the agent is, it asks you once for such a URL and writes the test plan meanwhile.
 
 It only asks for what only you can do (secrets, a manual sign-in or 2FA) or what's hard to undo
 (deleting real data, testing production or a shared environment, spending money). It never tests
@@ -149,6 +176,7 @@ id: checkout
 title: Guest can buy one item
 tags: [core]
 requires: [STRIPE_TEST_CARD]
+data: write
 ---
 ## Steps
 1. Open a product, add it to the cart
@@ -164,7 +192,7 @@ requires: [STRIPE_TEST_CARD]
 triages failures, writes `judgments.json`, builds the report and replies with the verdict and the path to
 `report.html`.
 
-Commit `qagaze/` (flows, scripts, config, lib, AGENTS.md, knowledge/) so teammates and CI share it. `reports/` and
+Commit `qagaze/` (flows, scripts, config, lib, AGENTS.md, PRACTICES.md, knowledge/) so teammates and CI share it. `reports/` and
 `.env.qa` are gitignored.
 
 ## What a script looks like
@@ -209,21 +237,26 @@ screenshots beside the flow's steps (`summary.md` and `review.md` list them side
 |---|---|
 | `qagaze init [--link-agents]` | create `qagaze/` (config, playbook, runtime, flow template) |
 | `qagaze new <id>` | new flow from the template |
-| `qagaze flows` | flows in run order, their script state (ok / missing-script / stale / unstamped / drift / legacy-k6) and `after` / `restart` / `timeout`; for `drift`, why |
+| `qagaze flows` | flows in run order, their script state (ok / missing-script / stale / unstamped / drift / legacy-k6), what they do to data and `after` / `restart` / `timeout`; for `drift`, why |
+| `qagaze flows --disable <ids> [--reason "…"]` / `--enable <ids>` | switch flows off and on for QA runs |
 | `qagaze stamp <id…> \| --all` | mark scripts as written from the current flow; refuses (exit 1, listing why) when the script's steps don't match the flow's numbered steps |
 | `qagaze discover [--json] [--ports 3000,8080]` | read-only: local ports that answer HTTP, with status, page title and server header |
-| `qagaze doctor` | Node, Playwright, the browser it will use, config, `.env.qa` key names (never values), app, flows |
-| `qagaze run [--only ids] [--tag t] [--headed \| --headless] [--fail-fast] [--strict] [--env K=V]… [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), print one line per finished step and the wall-clock time per flow and in total, collect evidence. A QA run (no `--only`, or several ids) runs the built (`ok`) flows and skips the rest as `not built` (`stale`: `spec changed, rebuild`), ending with a `Not built: …` line; it exits non-zero only on real failures, or with `--strict` (CI) on unbuilt flows too. `--only <one id>` runs that flow whatever its state (building a script). `--fail-fast` ends a flow at its first failed step, soft steps included. `--env KEY=VALUE` (repeatable) passes an id to the scripts' env (`env.get`) and records it (keys with KEY/TOKEN/SECRET/PASSWORD, and `QA_*` other than `QA_REUSE_*`, are refused); `--env QA_REUSE_<THING>=<id>` is a build-only reuse switch, only with `--only <one id>`, and labels the run "build run (reused state)", never frozen |
+| `qagaze doctor [--url base]` | Node, Playwright, the browser it will use, config, `.env.qa` key names (never values), app, flows |
+| `qagaze plan [--only ids] [--tag t] [--mode m] [--url base] [--build] [--json]` | what a run would test and skip, in which mode, what each flow does to data, what it needs from you and what isn't covered yet; runs nothing |
+| `qagaze run [--only ids] [--tag t] [--headed \| --headless] [--fail-fast] [--strict] [--env K=V]… [--mode m] [--url base] [--skip-start] [--keep-app]` | start the app if needed, run every selected script in `after` order (a failure doesn't stop the rest; it skips the flows that come `after` it), print one line per finished step and the wall-clock time per flow and in total, collect evidence. A QA run (no `--only`, or several ids) runs the built (`ok`) flows and skips the rest as `not built` (`stale`: `spec changed, rebuild`), ending with a `Not built: …` line; it exits non-zero only on real failures, or with `--strict` (CI) on unbuilt flows too. `--only <one id>` runs that flow whatever its state (building a script). `--fail-fast` ends a flow at its first failed step, soft steps included. `--env KEY=VALUE` (repeatable) passes an id to the scripts' env (`env.get`) and records it (keys with KEY/TOKEN/SECRET/PASSWORD, and `QA_*` other than `QA_REUSE_*`, are refused); `--env QA_REUSE_<THING>=<id>` is a build-only reuse switch, only with `--only <one id>`, and labels the run "build run (reused state)", never frozen |
 | `qagaze watch [run-dir\|latest] [--follow]` | what a run is doing now (`live.md`); `--follow` prints each step as it ends, with its screenshot path, until the run ends. Exit 0 finished, 1 still running |
 | `qagaze stop [run-dir\|latest] [--all]` | stop the running flow and its browser; it's recorded as `stopped` (not failed) and the flows `after` it are skipped. `--all` also skips the flows not started yet |
-| `qagaze crawl [--start /] [--depth 3] [--max-pages 50] [--include re]… [--exclude re]…` | visit every same-origin page reachable from the start page (breadth-first, signed out), one step and screenshot per page; fails the gate on broken links (>= 400, didn't load) and uncaught page errors. A normal run dir with a `crawl` section; `report`, `watch`, `stop` work on it |
+| `qagaze crawl [--start /] [--depth 3] [--max-pages 50] [--include re]… [--exclude re]… [--url base]` | visit every same-origin page reachable from the start page (breadth-first, signed out), one step and screenshot per page; fails the gate on broken links (>= 400, didn't load) and uncaught page errors. Waits up to `crawl.settleMs` (5000) for pages that still look unfinished. A normal run dir with a `crawl` section; `report`, `watch`, `stop` work on it |
 | `qagaze report [run-dir]` | validate the agent's `judgments.json` (no Pass with a `matches_spec: "no"` step, or an unreviewed passed flow), rebuild `report.html`, update the bug ledger (`n new · n recurring · n regressed · n fixed since last run`) and apply decisions; warns when scripts changed during the run, and ends with the `Not built: …` line when the run skipped unbuilt flows |
 | `qagaze bugs [--status open,regressed] [--json]` | the bug ledger, one line per bug: fingerprint, status, severity, title, flows, times seen |
-| `qagaze decide <fingerprint \| run:finding> --kind intended\|ignore\|accept-until --reason "…" [--expires YYYY-MM-DD]` | record a ruling on a finding (or `--title <re>` / `--url <re>` for a class of them) in `knowledge/decisions/`; matching findings stop counting, failed checks are never suppressed |
-| `qagaze decisions` | list the decisions, expired ones flagged for review |
+| `qagaze decide <fingerprint \| run:finding> --kind intended\|ignore\|false-positive\|accept-until --reason "…" [--expires YYYY-MM-DD]` | record a ruling on a finding (or `--title <re>` / `--url <re>` for a class of them) in `knowledge/decisions/`; matching findings stop counting, failed checks are never suppressed |
+| `qagaze decisions [--remove <id>]` | list the decisions, expired ones flagged for review; `--remove` takes one back and reopens the bug it closed |
+| `qagaze triage <fingerprint \| run:finding> [--priority p0\|p1\|p2\|p3\|none] [--severity s\|none] [--note "…"]` | the team's call on a bug: its priority, or a severity that replaces the agent's in every later report |
+| `qagaze dashboard [--port 4477] [--stop]` | a local page to follow QA live and steer it (127.0.0.1 only; open the link it prints) |
+| `qagaze inbox [--all] [--peek] [--json]` | for the agent: what you did or asked in the dashboard since it last looked |
 | `qagaze recall <flow…> \| --route <path> \| --files <paths> \| --changed [--base main]` | a short Markdown brief (default at most 150 lines) for those flows: open bugs, decisions that apply, flow notes, last 3 results, the top of `lessons.md` |
 | `qagaze knowledge [--check [--apply]]` | counts for the knowledge store; `--check` lists what to tidy (old fixed bugs, expired decisions, stale notes, a long `lessons.md`), `--apply` archives the old fixed bugs |
-| `qagaze update` | refresh the files QAGaze owns in this repo (`lib/qa.mjs`, `AGENTS.md`, `flows/_template.md`); removes the old k6 runtime `lib/qa.js`; adds missing `knowledge/` files and moves `NOTES.md` to `knowledge/lessons.md` |
+| `qagaze update` | refresh the files QAGaze owns in this repo (`lib/qa.mjs`, `AGENTS.md`, `PRACTICES.md`, `flows/_template.md`); removes the old k6 runtime `lib/qa.js`; adds missing `knowledge/` files and moves `NOTES.md` to `knowledge/lessons.md` |
 | `qagaze upgrade` | update the installed tool (`git pull` and `npm install` in `~/.qagaze`) |
 | `qagaze install-skill [--agent claude,codex,hermes,agents] [--project]` | install the agent skill |
 
@@ -295,7 +328,7 @@ it and reruns that flow, instead of waiting for the whole run (or a paid flow) t
 
 | File | |
 |---|---|
-| `report.html` | the visual report: verdict, findings, screenshot strip per flow (click to enlarge), failed requests |
+| `report.html` | the visual report: verdict, findings with their analysis and evidence, what was checked, screenshot strip per flow (click to enlarge), failed requests |
 | `review.md` | the agent's judging worksheet: each flow's numbered steps beside the script steps, then one entry per step |
 | `results.json` | every fact the CLI recorded |
 | `live.md`, `live.jsonl` | the run as it happens: current state, and every event (step start/end, notes, failures) |
@@ -320,10 +353,10 @@ Screenshots are masked before they're taken.
 
 | Path | |
 |---|---|
-| `bugs/<fingerprint>.md` | one file per bug. QAGaze writes the front matter (status, severity, flows, first and last seen, times seen, fixed in) and the `## Evidence` list; the agent writes `## Repro` and `## Root cause` |
-| `decisions/<slug>.md` | rulings from `qagaze decide`: `intended`, `ignore`, or `accept-until` a date |
+| `bugs/<fingerprint>.md` | one file per bug. QAGaze writes the front matter (status, severity, priority, flows, first and last seen, times seen, fixed in) and the `## Evidence` list; the agent writes `## Repro` and `## Root cause` |
+| `decisions/<slug>.md` | rulings from `qagaze decide`: `intended`, `ignore`, `false-positive`, or `accept-until` a date |
 | `flows/<id>.md` | the agent's notes for one flow; front matter `routes:` and `files:` tie it to the app for `recall` |
-| `lessons.md`, `app.md` | lessons for every flow; the app's routes and features |
+| `lessons.md`, `app.md` | lessons for every flow; the app's features, their risk and which flows cover them (the test plan) |
 | `archive/` | fixed bugs moved out by `qagaze knowledge --check --apply` |
 
 A finding is matched across runs by a fingerprint (flow, category, and the title, or the failed step and
@@ -342,6 +375,9 @@ mode (`run --load`) is gone.
 
 Full list: [CHANGELOG.md](CHANGELOG.md).
 
+- **Next:** QA like a QA engineer: `PRACTICES.md`, `qagaze plan`, QA modes and `data:`, `--url`, in-depth
+  findings and a checklist, false positives, `qagaze triage`, `flows --disable`, `qagaze dashboard` and
+  `inbox`, and a crawl that waits for slow pages.
 - **0.6.0:** Playwright replaces k6: scripts are `scripts/<id>.flow.mjs` on `lib/qa.mjs`, with
   Playwright's own `expect`, real downloads (`download()`) and file inputs, and a trace for every failed
   flow. Old k6 scripts show as `legacy-k6` until rebuilt. Load mode is gone. New `qagaze crawl`,

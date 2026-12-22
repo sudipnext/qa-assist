@@ -1,17 +1,17 @@
 // Decisions: the user's rulings on findings, committed at qagaze/knowledge/decisions/<slug>.md.
-//   front matter  id, kind (intended | ignore | accept-until), match, reason, by, date, expires
+//   front matter  id, kind (intended | ignore | false-positive | accept-until), match, reason, by, date, expires
 //   match         { fingerprint } | { category?, title: <regex> } | { url: <regex> }, each with optional flows: [ids]
 //   body          free text
 // `qagaze decide` writes one; `qagaze decisions` lists them. `qagaze report` suppresses the findings an
 // active decision matches (never a failed scripted check: the gate is facts) and lists expired ones to review.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fingerprint, formatBug, loadBugs, parseBug, yamlScalar } from "./knowledge.mjs";
 import { c, findQaDir, git, parseArgs, readJson, resolveRunDir, UsageError } from "./util.mjs";
 
-export const DECISION_KINDS = ["intended", "ignore", "accept-until"];
+export const DECISION_KINDS = ["intended", "ignore", "false-positive", "accept-until"];
 /** Kinds that close the bug for good: its ledger status becomes wontfix. accept-until is temporary. */
-export const WONTFIX_KINDS = new Set(["intended", "ignore"]);
+export const WONTFIX_KINDS = new Set(["intended", "ignore", "false-positive"]);
 const FIELDS = ["id", "kind", "title", "match", "reason", "by", "date", "expires"];
 const MATCH_KEYS = ["fingerprint", "category", "title", "url", "flows"];
 /** Findings a `url` match applies to: the ones about requests and console errors. */
@@ -160,7 +160,7 @@ function slugify(s) {
 }
 
 /** The finding a `<run>:<finding id>` target names: { finding, results, runDir }. */
-function findingFromRun(qaDir, target) {
+export function findingFromRun(qaDir, target) {
   const i = target.lastIndexOf(":");
   const [run, fid] = [target.slice(0, i), target.slice(i + 1)];
   if (!run || !fid) throw new UsageError(`"${target}": use <fingerprint> or <run>:<finding id> (e.g. latest:F2)`);
@@ -190,6 +190,7 @@ Record the user's ruling on a finding in qagaze/knowledge/decisions/<slug>.md (c
   --url <regex>        match network / console findings whose url, title or detail matches
 
   --kind      intended (the app is meant to do this) · ignore (not worth fixing) ·
+              false-positive (the app is fine: the finding was wrong) ·
               accept-until (accepted for now: needs --expires)
   --reason    why, in the user's words (required)
   --expires   YYYY-MM-DD: the decision stops matching after that day and is listed to review
@@ -199,7 +200,8 @@ Record the user's ruling on a finding in qagaze/knowledge/decisions/<slug>.md (c
 
 \`qagaze report\` moves matching findings to "Accepted by decisions": they don't count toward the
 findings or the verdict. A failed scripted check is never suppressed and the gate never changes; the
-decision is shown next to it. intended / ignore set the bug's ledger status to wontfix. Recording the
+decision is shown next to it. intended / ignore / false-positive set the bug's ledger status to
+wontfix. For a false positive, also note in knowledge/ why it looked like a bug, so the judge learns. Recording the
 same match again updates that decision.`;
 
 export function cmdDecide(argv) {
@@ -275,17 +277,33 @@ export function cmdDecide(argv) {
 
 // ------------------------------------------------------------------ qagaze decisions
 
-export const DECISIONS_HELP = `qagaze decisions [--json]
+export const DECISIONS_HELP = `qagaze decisions [--json] · qagaze decisions --remove <id>
 
 List the decisions in qagaze/knowledge/decisions/: id, kind, what they match, reason, who and when.
 Expired ones (past --expires) are flagged EXPIRED: they no longer match and the report lists them under
-"Decisions to review". Ones QAGaze can't read are flagged INVALID with the reason.`;
+"Decisions to review". Ones QAGaze can't read are flagged INVALID with the reason.
+
+--remove <id>  take a decision back: deletes its file and reopens the bug it closed. The finding counts
+               again from the next \`qagaze report\`.`;
 
 export function cmdDecisions(argv) {
-  const args = parseArgs(argv, { json: "bool", help: "bool" });
+  const args = parseArgs(argv, { json: "bool", remove: "string", help: "bool" });
   if (args.help) return console.log(DECISIONS_HELP), 0;
   const qaDir = findQaDir();
   const all = loadDecisions(qaDir);
+  if (args.remove !== undefined) {
+    const d = all.find((x) => x.id === args.remove);
+    if (!d) throw new UsageError(`no decision "${args.remove}"${all.length ? ` (decisions: ${all.map((x) => x.id).join(", ")})` : ""}`);
+    unlinkSync(d.file);
+    console.log(`removed decision ${d.id} (${d.meta.kind}): ${d.rel}`);
+    for (const bug of loadBugs(qaDir).values()) {
+      if (bug.meta.status !== "wontfix" || bug.meta.decision !== d.id) continue;
+      const { decision, ...meta } = bug.meta;
+      writeFileSync(bug.file, formatBug({ ...meta, status: "open" }, bug.body));
+      console.log(`bug ${bug.id}: wontfix → open`);
+    }
+    return 0;
+  }
   if (args.json) return console.log(JSON.stringify(all.map((d) => ({ ...d.meta, file: d.rel, expired: d.expired, ...(d.error ? { error: d.error } : {}) })), null, 2)), 0;
   if (!all.length) return console.log("no decisions in qagaze/knowledge/decisions yet (`qagaze decide` records one)"), 0;
   const describe = (m) =>

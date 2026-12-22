@@ -8,6 +8,9 @@ import { cmdBugs } from "../src/knowledge.mjs";
 import { cmdKnowledge, cmdRecall } from "../src/recall.mjs";
 import { cmdReport } from "../src/report.mjs";
 import { cmdStop, cmdWatch } from "../src/live.mjs";
+import { cmdPlan } from "../src/plan.mjs";
+import { cmdDashboard, cmdInbox } from "../src/dashboard.mjs";
+import { cmdTriage } from "../src/triage.mjs";
 import { cmdRun } from "../src/run.mjs";
 import { c, PKG, UsageError } from "../src/util.mjs";
 
@@ -21,23 +24,27 @@ Usage: qagaze <command> [options]   (each command takes --help)
   stamp <id>      mark a script as written from the current flow spec
   discover        list local ports that answer HTTP (read-only; helps pick app.baseUrl)
   doctor          check Playwright, browser, config, .env.qa, app, flows
+  plan            what a run would test and skip, in which mode, and what it needs from you
   run             start the app, run the scripts, collect screenshots + evidence
   crawl           start the app, visit every linked page: screenshots, broken links, errors
   watch [run]     what a run is doing now; --follow prints each step as it ends
   stop [run]      stop the flow that is running now (recorded as stopped, not failed)
   report [run]    validate judgments.json, rebuild report.html, update the bug ledger
   bugs            list the bug ledger (qagaze/knowledge/bugs): open, regressed, fixed…
-  decide <bug>    record a decision on a finding: intended, ignore, accept-until (knowledge/decisions)
+  decide <bug>    record a decision on a finding: intended, ignore, false-positive, accept-until
+  triage <bug>    set a bug's priority (p0-p3) or override its severity (knowledge/bugs)
+  dashboard       a local page to follow QA live and steer it (plan, findings, triage, messages)
+  inbox           what the user did or asked in the dashboard since you last looked
   decisions       list the decisions; expired ones are flagged
   recall <flow>   a short brief from the knowledge store for a flow, --route, --files or --changed
   knowledge       what the knowledge store holds; --check lists what to clean up
-  update          refresh the files QAGaze owns in this repo (lib/qa.mjs, AGENTS.md);
+  update          refresh the files QAGaze owns in this repo (lib/qa.mjs, AGENTS.md, PRACTICES.md);
                   moves qa-assist/ (the old folder name) to qagaze/
   upgrade         update the installed qagaze itself (install.sh installs)
   install-skill   install the agent skill (Claude Code, Codex, Hermes)
 `;
 
-const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, run: cmdRun, crawl: cmdCrawl, watch: cmdWatch, stop: cmdStop, report: cmdReport, bugs: cmdBugs, decide: cmdDecide, decisions: cmdDecisions, recall: cmdRecall, knowledge: cmdKnowledge, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
+const commands = { init: cmdInit, new: cmdNew, flows: cmdFlows, stamp: cmdStamp, discover: cmdDiscover, doctor: cmdDoctor, plan: cmdPlan, dashboard: cmdDashboard, inbox: cmdInbox, triage: cmdTriage, run: cmdRun, crawl: cmdCrawl, watch: cmdWatch, stop: cmdStop, report: cmdReport, bugs: cmdBugs, decide: cmdDecide, decisions: cmdDecisions, recall: cmdRecall, knowledge: cmdKnowledge, update: cmdUpdate, upgrade: cmdUpgrade, "install-skill": cmdInstallSkill };
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {

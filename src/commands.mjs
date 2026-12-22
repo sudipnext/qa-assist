@@ -7,14 +7,15 @@ import { isUp, restartPlan } from "./app.mjs";
 import { K6_EXT, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, SCRIPT_EXT, stampScript } from "./flows.mjs";
 import { ensureKnowledge, migrateNotes } from "./recall.mjs";
 import { playwrightChromium, playwrightVersion, resolveBrowser } from "./run.mjs";
-import { c, displayCheck, findQaDir, git, loadConfig, locateQaDir, MIGRATE_HINT, OLD_QA_DIR_NAME, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, readQaVersion, resolveHeaded, SECRET_KEY_RE, UsageError, writeQaVersion } from "./util.mjs";
+import { flowData, MODE_TEXT, modeBlocker, modeWarning } from "./modes.mjs";
+import { c, displayCheck, findQaDir, git, loadConfig, locateQaDir, MIGRATE_HINT, OLD_QA_DIR_NAME, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, readQaVersion, resolveHeaded, SECRET_KEY_RE, UsageError, withUrl, writeQaVersion } from "./util.mjs";
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
 const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.mjs");
 // The agent skill, installed under its folder name.
 const SKILL_DIR = path.join(PKG_ROOT, "skills", QA_DIR_NAME);
 /** Files owned by QAGaze (refreshed by `update`); everything else in qagaze/ belongs to the repo. */
-const MANAGED = ["AGENTS.md", "lib/qa.mjs", "flows/_template.md"];
+const MANAGED = ["AGENTS.md", "PRACTICES.md", "lib/qa.mjs", "flows/_template.md"];
 
 // ---------------------------------------------------------------- init
 
@@ -186,7 +187,7 @@ export function cmdUpgrade(argv) {
     console.error(c.yellow(`npm install failed in ${PKG_ROOT}; run it there yourself, then \`qagaze doctor\``));
   }
   const v = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).version;
-  console.log(`${c.green("✓")} qagaze ${v} in ${PKG_ROOT}; run \`qagaze update\` in each repo to refresh lib/qa.mjs and AGENTS.md`);
+  console.log(`${c.green("✓")} qagaze ${v} in ${PKG_ROOT}; run \`qagaze update\` in each repo to refresh ${MANAGED.join(", ")}`);
   return 0;
 }
 
@@ -208,19 +209,43 @@ export function cmdNew(argv) {
 
 // ---------------------------------------------------------------- flows / stamp
 
+/** `qagaze flows --disable <ids> [--reason]` / `--enable <ids>`: qa.config.json "disabled". */
+function toggleFlows(args) {
+  const qaDir = findQaDir();
+  const ids = new Set(listFlows(qaDir).map((f) => f.id));
+  const unknown = [...(args.disable ?? []), ...(args.enable ?? [])].filter((id) => !ids.has(id));
+  if (unknown.length) throw new UsageError(`unknown flow id(s): ${unknown.join(", ")}`);
+  const cfgPath = path.join(qaDir, "qa.config.json");
+  const disabled = { ...loadConfig(qaDir).disabled }; // a broken config is a usage error, not overwritten
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  for (const id of args.disable ?? []) disabled[id] = args.reason ?? "";
+  for (const id of args.enable ?? []) delete disabled[id];
+  if (Object.keys(disabled).length) cfg.disabled = disabled;
+  else delete cfg.disabled;
+  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+  for (const id of args.disable ?? []) console.log(`${c.yellow("off")} ${id}${args.reason ? `: ${args.reason}` : ""}`);
+  for (const id of args.enable ?? []) console.log(`${c.green("on")}  ${id}`);
+  return 0;
+}
+
 export function cmdFlows(argv) {
-  const args = parseArgs(argv, { json: "bool", help: "bool" });
-  if (args.help) return console.log(`qagaze flows [--json]\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), no-spec,\nlegacy-k6 (only a scripts/<id>${K6_EXT} from QAGaze < 0.6: QA runs skip it until it's rebuilt as\nscripts/<id>${SCRIPT_EXT}); plus after, restart and timeout when set. When both files exist, the\n${SCRIPT_EXT} script is used and the ${K6_EXT} one is ignored.`), 0;
+  const args = parseArgs(argv, { json: "bool", disable: "list", enable: "list", reason: "string", help: "bool" });
+  if (!args.help && (args.disable || args.enable)) return toggleFlows(args);
+  if (args.reason !== undefined && !args.help) throw new UsageError("--reason goes with --disable <ids>");
+  if (args.help) return console.log(`qagaze flows [--json] · qagaze flows --disable <ids> [--reason "..."] · qagaze flows --enable <ids>\n\n--disable / --enable switch flows off and on for QA runs (qa.config.json "disabled"); building one with\n\`run --only <id>\` still works.\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), no-spec,\nlegacy-k6 (only a scripts/<id>${K6_EXT} from QAGaze < 0.6: QA runs skip it until it's rebuilt as\nscripts/<id>${SCRIPT_EXT}); then what the flow does to data (\`data:\` read, write or setup; write when it
+doesn't say), plus after, restart and timeout when set. When both files exist, the\n${SCRIPT_EXT} script is used and the ${K6_EXT} one is ignored.`), 0;
   const qaDir = findQaDir();
   const flows = orderFlows(listFlows(qaDir));
+  const disabled = loadConfig(qaDir).disabled;
   const rel = (p) => p && path.relative(qaDir, p);
-  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, restart, timeout, state, drift, spec, script, k6Script, ignoredK6 }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, spec: rel(spec), script: rel(script), k6Script: rel(k6Script) ?? null, ignoredK6: rel(ignoredK6) ?? null })), null, 2)), 0;
+  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, data, restart, timeout, state, drift, spec, script, k6Script, ignoredK6 }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, data: data ?? null, disabled: disabled[id] ?? null, spec: rel(spec), script: rel(script), k6Script: rel(k6Script) ?? null, ignoredK6: rel(ignoredK6) ?? null })), null, 2)), 0;
   if (!flows.length) return console.log("no flows yet: add qagaze/flows/<id>.md (qagaze new <id>)"), 0;
   const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, drift: c.yellow, "no-spec": c.dim, "legacy-k6": c.yellow };
   const w = Math.max(...flows.map((f) => f.id.length));
   for (const f of flows) {
     const run = [f.after.length && `after ${f.after.join(", ")}`, f.restart && `restart ${f.restart}`, f.timeout && `timeout ${f.timeout}`].filter(Boolean).join(" · ");
-    console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${c.dim(f.title)}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}${run ? `  ${run}` : ""}`);
+    const off = disabled[f.id] !== undefined ? c.yellow(` [disabled${disabled[f.id] ? `: ${disabled[f.id]}` : ""}]`) : "";
+    console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${flowData(f).padEnd(5)}  ${c.dim(f.title)}${off}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}${run ? `  ${run}` : ""}`);
     if (f.state === "drift") for (const p of f.drift) console.log(c.dim(`${" ".repeat(w)}    - ${p}`));
     if (f.state === "legacy-k6") console.log(c.dim(`${" ".repeat(w)}    - ${LEGACY_K6_REASON}: QA runs skip it`));
     if (f.ignoredK6) console.log(c.dim(`${" ".repeat(w)}    - ${rel(f.ignoredK6)} ignored: ${rel(f.script)} is used; delete the k6 file`));
@@ -271,8 +296,8 @@ inside it. Helper steps the spec doesn't describe start with "setup:" or "0.". F
 // ---------------------------------------------------------------- doctor
 
 export async function cmdDoctor(argv) {
-  const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log("qagaze doctor\n\nCheck Node, Playwright, a Chromium browser, the config, .env.qa key names (never values), the app and the flows."), 0;
+  const args = parseArgs(argv, { url: "string", help: "bool" });
+  if (args.help) return console.log("qagaze doctor [--url <base>]\n\nCheck Node, Playwright, a Chromium browser, the config, .env.qa key names (never values), the app and the flows.\n--url <base>  check the app running at this URL instead of app.baseUrl (as for `qagaze run --url`)"), 0;
   let bad = 0;
   const ok = (m) => console.log(`${c.green("✓")} ${m}`);
   const warn = (m) => console.log(`${c.yellow("!")} ${m}`);
@@ -290,7 +315,7 @@ export async function cmdDoctor(argv) {
   }
   let config;
   try {
-    config = loadConfig(qaDir);
+    config = withUrl(loadConfig(qaDir), args.url);
     ok(`config ${path.relative(process.cwd(), path.join(qaDir, "qa.config.json"))}`);
   } catch (e) {
     fail(e.message);
@@ -326,22 +351,30 @@ export async function cmdDoctor(argv) {
   const ignored = git(["check-ignore", "-q", envPath], qaDir) !== null;
   if (git(["rev-parse", "--is-inside-work-tree"], qaDir) === "true" && !ignored) fail("qagaze/.env.qa is NOT gitignored");
 
+  ok(`mode ${config.mode}: ${MODE_TEXT[config.mode]}`);
+  const risky = modeWarning(config.mode, config.app.baseUrl);
+  if (risky) warn(risky);
   const up = await isUp(config.app.baseUrl, config.app.healthPath);
   if (up) ok(`app is up at ${config.app.baseUrl}`);
   else if (config.app.start) warn(`app not up at ${config.app.baseUrl}; \`qagaze run\` will start it with: ${config.app.start}`);
-  else fail(`app not up at ${config.app.baseUrl} and qa.config.json has no app.start`);
+  else if (config.urlOverride) fail(`app not up at ${config.app.baseUrl} (--url): is it running, and can this machine reach it?`);
+  else fail(`app not up at ${config.app.baseUrl} and qa.config.json has no app.start: start it yourself and pass --url <its URL>, or set app.start`);
 
   const flows = listFlows(qaDir);
   if (!flows.length) warn("no flows yet: add qagaze/flows/<id>.md");
   try {
     orderFlows(flows);
-    for (const f of flows) if (f.restart === "before") restartPlan(config, f.id);
+    // With --url QAGaze can't restart the app: `run --url` skips those flows (said below).
+    if (!config.urlOverride) for (const f of flows) if (f.restart === "before") restartPlan(config, f.id);
   } catch (e) {
     fail(e.message);
   }
   for (const f of flows) {
     const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
-    if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
+    const off = config.disabled[f.id];
+    const leftOut = off !== undefined ? `switched off${off ? `: ${off}` : ""} (qagaze flows --enable ${f.id})` : modeBlocker(config.mode, f) ?? (config.urlOverride && f.restart === "before" ? "restart: before, which QAGaze can't do with --url" : null);
+    if (f.state === "ok" && leftOut) warn(`flow ${f.id}: runs skip it: ${leftOut}`);
+    else if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
     else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}${SCRIPT_EXT})`);
     else if (f.state === "drift") warn(`flow ${f.id}: script drift (its steps don't match the spec's: \`qagaze flows\` lists why)`);
     else if (f.state === "legacy-k6") warn(`flow ${f.id}: ${LEGACY_K6_REASON} (QA runs skip it): ${legacyK6Hint(f.id)}`);

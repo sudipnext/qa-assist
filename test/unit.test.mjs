@@ -105,7 +105,7 @@ test("judgments: refuses pass on a red gate, checks references", () => {
   assert.ok(bad.warnings.some((w) => w.includes("has no finding")));
   const good = validateJudgments(
     { verdict: "fail", summary: "Broken.", steps: [{ flow: "f", step: 1, verdict: "fail" }],
-      findings: [{ severity: "blocker", category: "product-bug", source: "check", title: "t", flow: "f", step: 1, evidence: ["screens/s.png"] }] },
+      findings: [{ severity: "blocker", category: "product-bug", source: "check", title: "t", flow: "f", step: 1, evidence: ["screens/s.png"], impact: "Nobody can pay", expected: "Pay enabled", actual: "Pay disabled" }] },
     results, dir);
   assert.deepEqual(good, { errors: [], warnings: [] });
   const refs = validateJudgments({ verdict: "fail", summary: "x", steps: [{ flow: "f", step: 9, verdict: "ok" }],
@@ -605,4 +605,57 @@ test("bug files: front matter round trip; the body is kept and only Evidence is 
   assert.equal(refreshEvidence(next, ["reports/runs/r2/a.jpg"]), next);
   assert.match(refreshEvidence("# Bug\n\nmy notes", ["a.jpg"]), /my notes\n\n## Evidence\n<!--[^\n]*-->\n- `a\.jpg`\n$/);
   assert.match(refreshEvidence("# Bug\n## Evidence\n- `x`\n", ["y"]), /## Evidence\n<!--[^\n]*-->\n- `y`\n$/);
+});
+
+test("judgments: in-depth findings, checklist and confidence", () => {
+  const dir = tmp();
+  const results = { gate: { status: "passed" }, flows: [] };
+  const shallow = validateJudgments({ verdict: "fail", summary: "x", steps: [], findings: [{ id: "F1", severity: "major", category: "ux", source: "agent", title: "t" }] }, results, dir);
+  assert.deepEqual(shallow.errors, []);
+  assert.ok(shallow.warnings.some((w) => w.includes("add impact, expected, actual")));
+  const bad = validateJudgments({ verdict: "pass-with-issues", summary: "x", steps: [],
+    findings: [{ id: "F1", severity: "minor", category: "ux", source: "agent", title: "t", confidence: "sure", repro: "click" }],
+    checklist: [{ area: "Sign in", check: "wrong password", result: "maybe" }, { area: "A", check: "b", result: "issue", finding: "F9" }] }, results, dir);
+  for (const e of ["confidence must be", "repro must be", "result must be", "\"F9\" isn't a finding id"]) assert.ok(bad.errors.some((x) => x.includes(e)), e);
+  const ok = validateJudgments({ verdict: "pass-with-issues", summary: "x", steps: [],
+    findings: [{ id: "F1", severity: "minor", category: "ux", source: "agent", title: "t", confidence: "low", repro: ["open /", "click"] }],
+    checklist: [{ area: "Sign in", check: "wrong password", result: "pass" }, { area: "Sign in", check: "2FA", result: "not-tested" }, { area: "A", check: "b", result: "issue", finding: "F1" }] }, results, dir);
+  assert.deepEqual(ok.errors, []);
+  assert.ok(ok.warnings.some((w) => w.includes("not-tested needs a note")));
+});
+
+test("modes: which flows a mode runs, --url and local hosts", async () => {
+  const { modeBlocker, modeWarning, isLocalUrl, modeProblem } = await import("../src/modes.mjs");
+  const { withUrl } = await import("../src/util.mjs");
+  assert.equal(modeBlocker("read-only", { data: "read" }), null);
+  assert.match(modeBlocker("read-only", { data: null }), /needs mode standard/);
+  assert.equal(modeBlocker("standard", { data: "write" }), null);
+  assert.match(modeBlocker("standard", { data: "setup" }), /needs mode full/);
+  assert.equal(modeBlocker("full", { data: "setup" }), null);
+  assert.ok(modeProblem("yolo"));
+  assert.ok(isLocalUrl("http://localhost:3000") && isLocalUrl("http://127.0.0.1:8000") && isLocalUrl("http://app.test"));
+  assert.ok(!isLocalUrl("https://staging.example.com"));
+  assert.match(modeWarning("full", "https://staging.example.com"), /isn't local/);
+  assert.equal(modeWarning("standard", "https://staging.example.com"), null);
+  const cfg = withUrl({ app: { baseUrl: "http://localhost:3000", start: "npm run dev", stop: "x", restart: "y", logs: "z" } }, "https://preview.example.com/app/");
+  assert.equal(cfg.app.baseUrl, "https://preview.example.com/app");
+  assert.deepEqual([cfg.app.start, cfg.app.stop, cfg.app.restart, cfg.app.logs], ["", "", "", ""]);
+  assert.throws(() => withUrl(cfg, "ftp://x"), /http/);
+  assert.throws(() => withUrl(cfg, "https://u:p@x.com"), /credentials/);
+});
+
+test("docs: every command is in the README; the playbook and skill cover plan, triage, dashboard and inbox", () => {
+  const read = (p) => readFileSync(path.join(here, "..", p), "utf8");
+  const help = spawnSync(process.execPath, [path.join(here, "..", "bin", "qagaze.mjs"), "--help"], { encoding: "utf8" }).stdout;
+  const commands = [...help.matchAll(/^ {2}([a-z][a-z-]+)(?= )/gm)].map((m) => m[1]);
+  assert.ok(commands.length >= 20, commands.join());
+  const readme = read("README.md");
+  for (const cmd of commands) assert.ok(readme.includes(`| \`qagaze ${cmd}`), `README's CLI table has ${cmd}`);
+  for (const [file, words] of [
+    ["templates/qagaze/AGENTS.md", ["qagaze plan", "qagaze triage", "qagaze dashboard", "qagaze inbox", "decisions --remove", "flows --disable", "PRACTICES.md", "`unsettled`"]],
+    ["skills/qagaze/SKILL.md", ["qagaze plan", "qagaze triage", "qagaze dashboard", "qagaze inbox", "false-positive"]],
+    ["docs/GUIDE.md", ["qagaze plan", "qagaze triage", "qagaze dashboard", "decisions --remove", "flows --disable", "settleMs", "false-positive", "| `mode` |", "| `disabled` |"]],
+  ])
+    for (const w of words) assert.ok(read(file).includes(w), `${file} mentions ${w}`);
+  assert.ok(read("skills/qagaze/SKILL.md").match(/^description: "(.*)"$/m)[1].length <= 1024, "skill descriptions are at most 1024 characters");
 });

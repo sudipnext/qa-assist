@@ -5,7 +5,7 @@
 //   report.html   the visual report (scripted results only until the agent adds judgments.json)
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { buildReport, crawlLine, crawlProblems, frozenWarnings, gateCounts, notBuiltLine, timingLine } from "./report.mjs";
+import { buildReport, crawlLine, crawlProblems, frozenWarnings, gateCounts, modeLine, notBuiltLine, NOTHING_RAN, nothingRan, timingLine } from "./report.mjs";
 import { stepNumber } from "./flows.mjs";
 import { budgetText, evaluateBudgets } from "./budgets.mjs";
 
@@ -290,6 +290,9 @@ function summaryMd(r) {
   L.push(`- Repo: ${run.repo} · branch \`${run.branch ?? "?"}\` @ \`${(run.sha ?? "").slice(0, 9)}\`${run.dirty ? " (uncommitted changes)" : ""}`);
   L.push(`- Base URL ${run.baseUrl} · ${sec(run.durationMs)} · ${run.engine ?? "playwright"}`);
   L.push(`- **Gate: ${gate.status.toUpperCase()}**: ${gateCounts(gate)}${r.notRun.length ? `, ${r.notRun.length} not run` : ""}${gate.appFailed ? " · app did not start" : ""}`);
+  if (modeLine(run)) L.push(`- Mode: ${modeLine(run)}`);
+  if (run.disabled?.length) L.push(`- Switched off (qagaze flows --enable <id>): ${run.disabled.join(", ")}`);
+  if (nothingRan(r)) L.push(`- **Warning:** ${NOTHING_RAN}`);
   for (const x of run.restarts ?? []) L.push(`- ${x.line} (${x.how})`);
   if (Object.keys(run.env ?? {}).length) L.push(`- Env (--env): ${Object.entries(run.env).map(([k, v]) => `\`${k}=${v}\``).join(" ")}`);
   if (run.timing) L.push(`- Time (wall clock): ${timingLine(run.timing)}`);

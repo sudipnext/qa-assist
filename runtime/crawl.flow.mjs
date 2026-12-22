@@ -4,13 +4,16 @@
 //
 // Breadth-first over same-origin `a[href]` links from the start page, one step per page
 // ("<n>. <path>"). Settings arrive as JSON in QA_CRAWL (set by src/crawl.mjs):
-//   { start, depth, maxPages, include: [re], exclude: [re], queryCap, ignoreRequests: [substr] }
+//   { start, depth, maxPages, settleMs, include: [re], exclude: [re], queryCap, ignoreRequests: [substr] }
 // Not visited: other origins (listed in `external`), excluded / not-included paths, links past
 // `depth` or `maxPages`, more than `queryCap` query variants of one path, non-HTML files, and
 // `#` fragments (the hash is stripped, so they're the same page). A page that answers >= 400,
 // can't load, or throws an uncaught error fails its step (soft: the crawl goes on) and the flow.
+// A page that still looks unfinished after its requests settled (nothing in its main area, a spinner or
+// skeleton, "Loading…") gets up to `settleMs` more, so late content is in the screenshot and the budgets;
+// one that never finishes is noted and marked `unsettled`.
 // The results go out as QA_EVENTs: `crawl-page` per page and one `crawl` event at the end.
-import { flow, step, env } from "./qa.mjs";
+import { flow, note, step, env } from "./qa.mjs";
 
 const H = globalThis.__qaHost;
 const S = JSON.parse(H.env.QA_CRAWL || "{}");
@@ -21,6 +24,8 @@ const INCLUDE = (S.include ?? []).map((re) => new RegExp(re, "i"));
 const EXCLUDE = (S.exclude ?? []).map((re) => new RegExp(re, "i"));
 const IGNORE = S.ignoreRequests ?? [];
 const NAV_TIMEOUT = Number(S.navTimeoutMs || 30_000);
+const SETTLE_MS = Number.isInteger(S.settleMs) ? S.settleMs : 5_000;
+const QUIET_MS = 400; // no DOM change for this long: the page stopped rendering
 const NON_HTML = /\.(pdf|png|jpe?g|gif|svg|webp|avif|ico|bmp|zip|gz|tgz|tar|rar|7z|csv|tsv|xlsx?|docx?|pptx?|odt|ods|txt|json|xml|rss|atom|mp4|m4v|mov|webm|mp3|wav|ogg|woff2?|ttf|otf|eot|css|js|mjs|map|wasm|exe|dmg|apk)$/i;
 
 class CrawlFailed extends Error {
@@ -30,7 +35,38 @@ class CrawlFailed extends Error {
   }
 }
 
+/** In the page, from the start of every document: when its DOM last changed. */
+const WATCH_DOM = () => {
+  window.__qaChanged = performance.now();
+  new MutationObserver(() => (window.__qaChanged = performance.now())).observe(document, { childList: true, characterData: true, subtree: true });
+};
+
+/** In the page: why it looks unfinished ("nothing in the page's main area", …), "changing", or null when it's done. */
+const unfinished = (quietMs) => {
+  const visible = (el) => (el.checkVisibility ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : el.getClientRects().length > 0) && el.getBoundingClientRect().height > 0;
+  const main = [...document.querySelectorAll("main, [role=main]")].find(visible) ?? document.body;
+  if (!main) return "no page body";
+  const text = main.innerText ?? "";
+  if (!text.trim() && ![...main.querySelectorAll("img, svg, canvas, video, iframe, input, button, textarea, select")].some(visible)) return "nothing in the page's main area";
+  if ([...document.querySelectorAll('[aria-busy="true"], [role="progressbar"]:not([aria-valuenow]), [class*="skeleton" i], [class*="spinner" i], [class*="shimmer" i]')].some(visible)) return "a loading indicator is still showing";
+  const line = text.split("\n").map((l) => l.trim()).find((l) => /^(loading|please wait)\b.{0,40}(…|\.{3})$|^loading$/i.test(l));
+  if (line) return `it still says "${line}"`;
+  return performance.now() - (window.__qaChanged ?? 0) < quietMs ? "changing" : null;
+};
+
+/** Wait until the page looks finished, at most SETTLE_MS. Returns what still looked unfinished then, or null. */
+async function settle(page) {
+  const until = Date.now() + SETTLE_MS;
+  for (;;) {
+    const why = await page.evaluate(unfinished, QUIET_MS).catch(() => null);
+    // Constant change alone (a ticker, a carousel) isn't a loading state.
+    if (!why || Date.now() >= until) return why === "changing" ? null : why;
+    await page.waitForTimeout(100);
+  }
+}
+
 export default flow("Crawl", async ({ page }) => {
+  await page.addInitScript(WATCH_DOM);
   const origin = new URL(env.baseUrl).origin;
   const where = (u) => {
     const x = new URL(u);
@@ -144,6 +180,11 @@ export default flow("Crawl", async ({ page }) => {
           }
           // Let the page's own requests (fetch/XHR) settle so their failures land on this page.
           await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+          const still = SETTLE_MS > 0 && (rec.status == null || rec.status < 400) ? await settle(page) : null;
+          if (still) {
+            rec.unsettled = still;
+            note(`${rec.url} still looked unfinished ${Math.round(SETTLE_MS / 1000)} s after its requests settled: ${still}`);
+          }
           if (finalUrl.origin === origin && (rec.status == null || rec.status < 400))
             links = await page.$$eval("a[href]", (as) => as.map((a) => a.href)).catch(() => []);
           const problems = [];
@@ -169,7 +210,7 @@ export default flow("Crawl", async ({ page }) => {
     }
   } finally {
     H.emit("crawl", {
-      settings: { start: S.start || "/", depth: DEPTH, maxPages: MAX_PAGES, include: S.include ?? [], exclude: S.exclude ?? [], queryCap: QUERY_CAP },
+      settings: { start: S.start || "/", depth: DEPTH, maxPages: MAX_PAGES, settleMs: SETTLE_MS, include: S.include ?? [], exclude: S.exclude ?? [], queryCap: QUERY_CAP },
       pages,
       brokenLinks,
       external: [...external.values()],

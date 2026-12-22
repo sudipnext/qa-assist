@@ -1,5 +1,6 @@
 {
   "cli": "npx -y github:sudipnext/qagaze",
+  "mode": "standard",
   "app": {
     "baseUrl": "http://localhost:3000",
     "start": "",

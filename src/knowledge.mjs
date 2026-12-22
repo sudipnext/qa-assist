@@ -9,10 +9,33 @@ import { c, findQaDir, parseArgs, readJson, sha12, UsageError } from "./util.mjs
 export const BUG_STATUSES = ["regressed", "open", "flaky", "wontfix", "fixed"]; // also the `bugs` listing order
 /** Triage categories that aren't app bugs: they belong to "needs rebuild" and setup, not the ledger. */
 const NOT_BUGS = new Set(["test-bug", "environment"]);
+/** Run ids start with when the run started (YYYYMMDD-HHMMSS), so they sort by time. */
+const RUN_ID_RE = /^\d{8}-\d{6}/;
+/** Does the ledger keep a finding like this one (an app bug, not a script or setup problem)? */
+export const inLedger = (finding) => !NOT_BUGS.has(finding?.category);
 /** Bugs a passing flow can mark fixed. */
 const FIXABLE = new Set(["open", "regressed"]);
 const FIELDS = ["id", "title", "status", "severity", "category", "flows", "firstSeen", "lastSeen", "seenCount", "fixedIn", "decision"];
+/** What `qagaze triage` writes on a bug: the team's call. A report never changes or drops these. */
+export const TRIAGE_FIELDS = ["priority", "userSeverity", "triageNote", "triagedBy", "triagedAt"];
+export const PRIORITIES = ["p0", "p1", "p2", "p3"];
+const SEVERITY_ORDER = ["blocker", "major", "minor", "info"];
 const EVIDENCE_NOTE = "<!-- QAGaze refreshes this list on every report: the evidence of the latest run that saw the bug -->";
+
+/** The team's triage on a bug's front matter; a value that isn't valid (a hand edit) counts as not set. */
+export function triageMeta(meta) {
+  return {
+    priority: PRIORITIES.includes(meta?.priority) ? meta.priority : null,
+    userSeverity: SEVERITY_ORDER.includes(meta?.userSeverity) ? meta.userSeverity : null,
+    triageNote: meta?.triageNote != null ? String(meta.triageNote) : null,
+  };
+}
+
+/** A bug's severity for people: the one a person set, else the agent's. */
+export const bugSeverity = (meta) => triageMeta(meta).userSeverity ?? meta?.severity ?? null;
+
+const pickTriage = (meta) => Object.fromEntries(TRIAGE_FIELDS.filter((k) => meta?.[k] != null).map((k) => [k, meta[k]]));
+const dropTriage = (meta) => Object.fromEntries(Object.entries(meta).filter(([k]) => !TRIAGE_FIELDS.includes(k)));
 
 // ------------------------------------------------------------------ fingerprints
 
@@ -175,6 +198,8 @@ export function ledgerSkipReason(run) {
 /**
  * Update knowledge/bugs from a run's validated judgments. Idempotent per run: <run>/ledger.json keeps the
  * front matter each bug had before this run touched it, so re-reporting a re-judged run starts from there.
+ * A bug a later run has touched since is left as that run put it: re-reporting an old run never reopens,
+ * fixes or recounts it.
  * `decided`: fingerprint -> id of an active `intended` / `ignore` decision; those bugs become wontfix (and go
  * back to open once no decision covers them).
  * Returns the ledger: { run, findings: [{ index, fingerprint, status, file } | null], fixed, counts }.
@@ -189,15 +214,24 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
 
   // Undo this run's earlier update (same run reported again), unless a later run has touched the bug since.
   const prior = readJson(ledgerPath);
+  const again = prior?.run === run.id;
   const before = {};
-  if (prior?.run === run.id) {
+  const later = new Map(); // fingerprint -> what this run's earlier report called it, for bugs a later run touched
+  const calledThen = new Map((again ? prior.findings ?? [] : []).filter(Boolean).map((x) => [x.fingerprint, x.status]));
+  if (again) {
     for (const [id, was] of Object.entries(prior.before ?? {})) {
       const bug = bugs.get(id);
       if (!bug) continue;
-      const ours = bug.meta.lastSeen?.run === run.id || bug.meta.fixedIn === run.id;
-      if (!ours) continue;
       before[id] = was;
-      if (was) bug.meta = { ...was };
+      // The run that touched a bug last: the one that fixed it when it's fixed, else the one that last saw it.
+      const last = bug.meta.status === "fixed" ? bug.meta.fixedIn : bug.meta.lastSeen?.run;
+      if (last !== run.id) {
+        later.set(id, calledThen.get(id) ?? "recurring");
+        continue;
+      }
+      // Triage given since that report is the team's, not this run's: it stays as it is now.
+      bug.triage = pickTriage(bug.meta);
+      if (was) bug.meta = { ...dropTriage(was), ...bug.triage };
       else bug.created = true; // created by this run: rebuilt below if still found, else removed
     }
   }
@@ -226,14 +260,40 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
     if (bugs.has(id)) continue;
     const archived = path.join(archiveDir(qaDir), `${id}.md`);
     if (!existsSync(archived)) continue;
+    if (again && id in (prior.before ?? {})) {
+      before[id] = prior.before[id]; // archived after this run's report: it stays there
+      later.set(id, calledThen.get(id) ?? "recurring");
+      continue;
+    }
     const { meta, body } = parseBug(readFileSync(archived, "utf8"));
     bugs.set(id, { id, file: path.join(dir, `${id}.md`), meta: { ...meta, id }, body, text: null, archived });
   }
+
+  // A decision closes the bug (wontfix); one that expired or was deleted reopens it.
+  const applyDecision = (m, id) => {
+    if (decided.has(id)) {
+      m.status = "wontfix";
+      m.decision = decided.get(id);
+    } else if (m.status === "wontfix" && m.decision) {
+      m.status = "open";
+      delete m.decision;
+    }
+  };
+  // Fixed by a run that started after this one (run ids start with their time): seen here, but not regressed.
+  const fixedLater = (m) => m.status === "fixed" && RUN_ID_RE.test(m.fixedIn) && RUN_ID_RE.test(run.id) && m.fixedIn > run.id;
 
   for (const hit of byId.values()) {
     const f = hit.finding;
     remember(hit.id);
     let bug = bugs.get(hit.id);
+    if (later.has(hit.id)) {
+      hit.status = later.get(hit.id);
+      if (bug && bug.meta.status !== "fixed") {
+        applyDecision(bug.meta, hit.id);
+        bug.touched = true;
+      }
+      continue;
+    }
     if (bug?.created) bug = { ...bug, meta: null };
     const evidence = [...hit.evidence].map((e) => path.relative(qaDir, path.resolve(runDir, e)).split(path.sep).join("/"));
     if (!bug?.meta) {
@@ -250,6 +310,7 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
         seenCount: 1,
         fixedIn: null,
         ...(decided.has(hit.id) ? { decision: decided.get(hit.id) } : {}),
+        ...(bugs.get(hit.id)?.triage ?? {}),
       };
       const existing = bugs.get(hit.id);
       const body = existing?.body ?? newBody(String(f.title));
@@ -257,17 +318,11 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
       continue;
     }
     const m = bug.meta;
-    if (m.status === "fixed") {
+    if (m.status === "fixed" && !fixedLater(m)) {
       hit.status = "regressed";
       m.status = "regressed";
     } else hit.status = "recurring";
-    if (decided.has(hit.id)) {
-      m.status = "wontfix";
-      m.decision = decided.get(hit.id);
-    } else if (m.status === "wontfix" && m.decision) {
-      m.status = "open"; // its decision expired or was deleted
-      delete m.decision;
-    }
+    applyDecision(m, hit.id);
     m.severity = f.severity;
     m.flows = [...new Set([...(m.flows ?? []), ...hit.flows])].sort();
     m.seenCount = (Number(m.seenCount) || 0) + 1;
@@ -281,8 +336,9 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
   // Fixed: an open or regressed bug whose flow passed in this run and wasn't found again.
   const passed = new Set(results.flows.filter((f) => f.status === "passed").map((f) => f.id));
   const fixed = [];
+  for (const x of again ? prior.fixed ?? [] : []) if (later.has(x.fingerprint) && !byId.has(x.fingerprint)) fixed.push(x);
   for (const bug of bugs.values()) {
-    if (bug.created || byId.has(bug.id) || !FIXABLE.has(bug.meta.status) || newer(bug)) continue;
+    if (bug.created || later.has(bug.id) || byId.has(bug.id) || !FIXABLE.has(bug.meta.status) || newer(bug)) continue;
     if (!(bug.meta.flows ?? []).some((id) => passed.has(id))) continue;
     remember(bug.id);
     bug.meta.status = "fixed";
@@ -295,8 +351,9 @@ export function updateLedger({ qaDir, runDir, results, judgments, decided = new 
   const removed = [];
   for (const bug of bugs.values()) {
     if (bug.created) {
-      // Created by an earlier report of this run and no longer among its findings: drop it unless the agent wrote in it.
-      const untouched = bug.body.replace(/^## Evidence[\s\S]*$/m, "") === newBody(bug.meta.title).replace(/^## Evidence[\s\S]*$/m, "");
+      // Created by an earlier report of this run and no longer among its findings: drop it unless the agent
+      // wrote in it or a person triaged it.
+      const untouched = !Object.keys(bug.triage ?? {}).length && bug.body.replace(/^## Evidence[\s\S]*$/m, "") === newBody(bug.meta.title).replace(/^## Evidence[\s\S]*$/m, "");
       if (untouched) unlinkSync(bug.file), removed.push(bug.id);
       continue;
     }
@@ -330,7 +387,7 @@ export function ledgerMarkdown(ledger, findings) {
     .map((x, i) => x && { x, f: findings[i] })
     .filter(Boolean)
     .filter((r, i, all) => all.findIndex((o) => o.x.fingerprint === r.x.fingerprint) === i);
-  if (rows.length) L.push("", ...rows.map(({ x, f }) => `- **[${LEDGER_LABEL[x.status]}${x.status === "recurring" && x.seenCount > 1 ? ` ×${x.seenCount}` : ""}]** ${f.title}${f.flow ? ` (${f.flow})` : ""} \`${x.file}\``));
+  if (rows.length) L.push("", ...rows.map(({ x, f }) => `- **[${LEDGER_LABEL[x.status]}${x.status === "recurring" && x.seenCount > 1 ? ` ×${x.seenCount}` : ""}]**${f.priority ? ` ${f.priority.toUpperCase()}` : ""} ${f.title}${f.flow ? ` (${f.flow})` : ""} \`${x.file}\``));
   if (ledger.fixed.length) L.push("", "**Fixed since last run:**", ...ledger.fixed.map((b) => `- ${b.title}${b.flows.length ? ` (${b.flows.join(", ")})` : ""} \`${b.file}\``));
   L.push("<!-- /qagaze:ledger -->");
   return L.join("\n");
@@ -357,20 +414,22 @@ export function withBlock(md, block, name) {
 
 export const BUGS_HELP = `qagaze bugs [--status open,regressed] [--json]
 
-List the bug ledger (qagaze/knowledge/bugs/), one line per bug: id (fingerprint), status, severity,
-title, flows, how often and when it was last seen. --status filters (${BUG_STATUSES.join(", ")}).`;
+List the bug ledger (qagaze/knowledge/bugs/), one line per bug: id (fingerprint), status, severity
+(the one a person set with \`qagaze triage\`, else the agent's), priority when it has one, title, flows,
+how often and when it was last seen. Sorted by status, priority, severity. --status filters (${BUG_STATUSES.join(", ")}).`;
 
 export function cmdBugs(argv) {
   const args = parseArgs(argv, { status: "list", json: "bool", help: "bool" });
   if (args.help) return console.log(BUGS_HELP), 0;
   for (const s of args.status ?? []) if (!BUG_STATUSES.includes(s)) throw new UsageError(`--status: one of ${BUG_STATUSES.join(", ")}`);
   const qaDir = findQaDir();
-  const order = (b) => [BUG_STATUSES.indexOf(b.meta.status), ["blocker", "major", "minor", "info"].indexOf(b.meta.severity)];
+  const prio = (b) => (PRIORITIES.indexOf(b.meta.priority) + PRIORITIES.length + 1) % (PRIORITIES.length + 1); // no priority: last
+  const order = (b) => [BUG_STATUSES.indexOf(b.meta.status), prio(b), SEVERITY_ORDER.indexOf(bugSeverity(b.meta))];
   const bugs = [...loadBugs(qaDir).values()]
     .filter((b) => !args.status?.length || args.status.includes(b.meta.status))
     .sort((a, b) => {
       const [x, y] = [order(a), order(b)];
-      return x[0] - y[0] || x[1] - y[1] || String(b.meta.lastSeen?.date ?? "").localeCompare(String(a.meta.lastSeen?.date ?? ""));
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || String(b.meta.lastSeen?.date ?? "").localeCompare(String(a.meta.lastSeen?.date ?? ""));
     });
   if (args.json) return console.log(JSON.stringify(bugs.map((b) => b.meta), null, 2)), 0;
   if (!bugs.length) return console.log(args.status?.length ? `no ${args.status.join("/")} bugs in qagaze/knowledge/bugs` : "no bugs in qagaze/knowledge/bugs yet (`qagaze report` records them)"), 0;
@@ -378,7 +437,7 @@ export function cmdBugs(argv) {
   for (const b of bugs) {
     const m = b.meta;
     const seen = `seen ${m.seenCount ?? "?"}× · last ${m.lastSeen?.run ?? "?"}${m.status === "fixed" && m.fixedIn ? ` · fixed in ${m.fixedIn}` : ""}`;
-    console.log(`${b.id}  ${(tone[m.status] ?? String)(String(m.status ?? "?").padEnd(9))} ${String(m.severity ?? "?").padEnd(7)} ${m.title ?? ""}${m.flows?.length ? c.dim(` (${m.flows.join(", ")})`) : ""}  ${c.dim(seen)}`);
+    console.log(`${b.id}  ${(tone[m.status] ?? String)(String(m.status ?? "?").padEnd(9))} ${String(bugSeverity(m) ?? "?").padEnd(7)} ${triageMeta(m).priority ? `${m.priority.toUpperCase()} ` : ""}${m.title ?? ""}${m.flows?.length ? c.dim(` (${m.flows.join(", ")})`) : ""}  ${c.dim(seen)}`);
   }
   return 0;
 }
