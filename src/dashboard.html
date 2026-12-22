@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QAGaze dashboard</title>
+<link rel="icon" href="__FAVICON__">
+<!-- `qagaze dashboard` (src/dashboard.mjs) serves this page and fills in the double-underscore names.
+     Everything on it is data from the repo or the tested app, so it's built with textContent, never as HTML. -->
+<style nonce="__NONCE__">
+/* The palette of report.html (src/report.mjs CSS), so the two read as one product. */
+:root{color-scheme:light;--bg:#f7f7f5;--card:#fff;--text:#1f1f1d;--muted:#63625e;--border:rgba(0,0,0,.1);--field:#8a8983;--neutral:#efeee9;
+--ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#7d4a0a;--acc-bg:#e6f1fb;--acc:#185fa5;--on-acc:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141413;--card:#1f1f1e;--text:#ecebe6;--muted:#a8a69f;--border:rgba(255,255,255,.1);--field:#77756f;--neutral:#2a2a28;
+--ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#0c447c;--acc:#b5d4f4;--on-acc:#10243a}}
+*{box-sizing:border-box}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3,p,ul,ol,dl,dd,fieldset{margin:0;padding:0}ul{list-style:none}fieldset{border:0;min-width:0}
+h2{font-size:16px;font-weight:600}h3{font-size:13px;font-weight:600}
+a{color:var(--acc)}code{font:12px ui-monospace,Menlo,monospace}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px;border-radius:4px}
+[hidden]{display:none!important}
+.muted{color:var(--muted)}.small{font-size:13px}.t-ok{color:var(--ok)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+header{position:sticky;top:0;z-index:2;background:var(--card);border-bottom:1px solid var(--border)}
+.bar{max-width:1240px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;margin-right:auto}.brand svg{flex:none}
+.brand h1{font-size:16px;font-weight:600;overflow-wrap:anywhere}.brand .muted{font-weight:400}
+nav{display:flex;gap:4px}nav a{padding:4px 10px;border-radius:8px;text-decoration:none;color:var(--text)}nav a:hover{background:var(--neutral)}
+#offline{background:var(--bad-bg);color:var(--bad);padding:10px 20px;text-align:center}
+
+.page{max-width:1240px;margin:0 auto;padding:20px;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+main{display:flex;flex-direction:column;gap:16px;min-width:0}
+aside{position:sticky;top:73px;display:grid;gap:16px;max-height:calc(100vh - 93px);grid-template-rows:auto minmax(0,1fr)}
+body.no-runs #plan{order:-1}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 20px;min-width:0}
+.head{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:10px}.head .end{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pill{font-size:12px;line-height:18px;padding:1px 8px;border-radius:8px;white-space:nowrap;background:var(--neutral);color:var(--muted)}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.bad{background:var(--bad-bg);color:var(--bad)}.pill.warn{background:var(--warn-bg);color:var(--warn)}.pill.acc{background:var(--acc-bg);color:var(--acc)}
+.pill.big{font-size:14px;padding:4px 12px}
+.box{border-radius:8px;padding:10px 12px;margin-top:10px;background:var(--neutral)}.box.warn{background:var(--warn-bg);color:var(--warn)}.box.bad{background:var(--bad-bg);color:var(--bad)}
+.box .btn{margin-top:8px}
+
+.btn,select,input[type=text],input[type=date],textarea{font:inherit;font-size:14px;color:var(--text);background:var(--card);border:1px solid var(--field);border-radius:8px;padding:6px 12px;min-height:34px;max-width:100%}
+.btn{cursor:pointer;white-space:nowrap;border-color:var(--border);background:var(--neutral)}.btn:hover{border-color:var(--field)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:var(--on-acc);font-weight:500}.btn.danger{color:var(--bad)}
+.btn:disabled{opacity:.55;cursor:progress}
+.btn.chip{font-size:13px;min-height:28px;padding:2px 10px}.btn.link{background:none;border-color:transparent;color:var(--acc);padding:0 4px;min-height:24px;text-decoration:underline}
+textarea{width:100%;min-height:84px;resize:vertical;display:block;padding:8px 12px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+
+.progress{height:6px;border-radius:3px;background:var(--neutral);overflow:hidden;margin:4px 0 12px}.progress i{display:block;height:100%;background:var(--acc)}
+.live{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.live>:only-child{grid-column:1/-1}
+.shot{display:block;width:100%;padding:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--neutral);cursor:zoom-in}
+.shot img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top}
+.shot.bad{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
+.summary{font:16px/1.6 Georgia,"Times New Roman",serif;margin-top:8px;max-width:72ch;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.rows>li{border-top:1px solid var(--border)}.rows>li:first-child{border-top:0}
+details>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:10px 0}
+details>summary::-webkit-details-marker{display:none}
+details>summary::before{content:"";flex:none;width:7px;height:7px;margin:0 3px 0 2px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+details[open]>summary::before{transform:rotate(45deg)}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;padding:4px 0 14px}.steps li{min-width:0;font-size:13px;overflow-wrap:anywhere}
+.steps .none{aspect-ratio:16/10;display:grid;place-items:center;border-radius:8px;background:var(--neutral)}
+
+.group+.group{margin-top:16px}.group>h3{margin-bottom:2px}
+.finding>summary{align-items:flex-start}.finding>summary::before{margin-top:7px}
+.finding .name{font-weight:500}.finding .pills{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:3px}
+.finding .thumb{flex:none;width:92px;border-radius:6px;border:1px solid var(--border);aspect-ratio:16/10;object-fit:cover;object-position:top}
+.body{padding:0 0 16px 22px;display:grid;gap:12px}
+.body dl{display:grid;gap:8px}.body dt{font-size:13px;font-weight:600}.body dd{overflow-wrap:anywhere;white-space:pre-wrap;max-width:78ch}.body ol{padding-left:20px}
+.evidence{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.rule{border-top:1px dashed var(--border);padding-top:12px;display:grid;gap:12px}
+.fields{display:flex;gap:12px;flex-wrap:wrap}.fields label,.form label{display:grid;gap:3px;font-size:13px;color:var(--muted)}
+.form{display:grid;gap:10px;background:var(--neutral);border-radius:8px;padding:12px}.form input[type=text]{width:100%}
+
+.checks{columns:2;column-gap:28px}.checks section{break-inside:avoid;margin-bottom:12px}.checks li{display:flex;gap:8px;font-size:14px;padding:2px 0}.checks .mark{flex:none;width:14px;text-align:center;font-weight:600}
+
+.modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0 14px}
+.modes label{display:flex;align-items:flex-start;gap:8px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;cursor:pointer;font-size:13px}.modes label:hover{border-color:var(--field)}
+.modes label:has(:checked){border-color:var(--acc);background:var(--acc-bg)}.modes input{accent-color:var(--acc);margin:4px 0 0;flex:none}.modes b{display:block;font-size:14px;font-weight:600}
+.flow{display:flex;align-items:flex-start;gap:12px;padding:10px 0}.flow.plain{padding-left:22px;gap:10px}
+.switch{appearance:none;flex:none;width:36px;height:20px;margin:2px 0 0;border-radius:10px;background:var(--field);position:relative;cursor:pointer}
+.switch::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--card);transition:left .12s}
+.switch:checked{background:var(--acc)}.switch:checked::after{left:18px}.switch:disabled{cursor:progress;opacity:.55}
+.bullets{padding-left:18px;list-style:disc}
+
+aside .card{min-height:0}#activity{display:flex;flex-direction:column}#activity .list{overflow:auto;flex:1;min-height:0}
+#activity li{padding:8px 0;font-size:14px;overflow-wrap:anywhere}
+#suggest{margin:8px 0 12px}#when,.meta{margin-top:10px}.approve{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}.approve .btn{margin:0}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:min(560px,calc(100vw - 32px));padding:10px 16px;border-radius:10px;background:var(--text);color:var(--bg);z-index:3;overflow-wrap:anywhere}
+#toast.bad{background:var(--bad-bg);color:var(--bad);border:1px solid var(--bad)}
+dialog{border:0;border-radius:12px;padding:12px;background:var(--card);color:var(--text);max-width:96vw;max-height:96vh}dialog::backdrop{background:rgba(0,0,0,.65)}
+dialog img{display:block;max-width:92vw;max-height:82vh;margin-bottom:8px;border-radius:6px}
+dialog .foot{display:flex;gap:12px;align-items:center}
+@media (max-width:980px){.page{grid-template-columns:minmax(0,1fr);padding:12px}aside{position:static;max-height:none}#activity .list{max-height:320px}}
+@media (max-width:640px){html{scroll-padding-top:112px}.bar{padding:10px 12px}nav{margin-left:-10px}.card{padding:14px}.live,.modes{grid-template-columns:minmax(0,1fr)}.checks{columns:1}.finding .thumb{display:none}.body{padding-left:0}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand">__MARK__<h1 id="title">QAGaze</h1></div>
+    <nav aria-label="Sections"><a href="#run">Run</a><a href="#findings">Findings<span id="nav-findings"></span></a><a href="#plan">Plan</a></nav>
+  </div>
+  <div id="offline" role="alert" hidden></div>
+</header>
+<div class="page">
+  <main>
+    <section class="card" id="run" aria-label="Run"><p class="muted">Loading…</p></section>
+    <section class="card" id="findings" aria-label="Findings" hidden></section>
+    <section class="card" id="checklist" aria-label="What was checked" hidden></section>
+    <section class="card" id="plan" aria-label="Plan" hidden></section>
+  </main>
+  <aside aria-label="Your agent">
+    <form class="card" id="message">
+      <div class="head"><h2><label for="text">Message your agent</label></h2></div>
+      <textarea id="text" maxlength="2000" placeholder="Re-check F2 on a phone-sized screen"></textarea>
+      <div class="btns" id="suggest"></div>
+      <div class="btns"><button class="btn primary" type="submit">Send</button></div>
+      <p class="small muted" id="when">The agent reads this at its next turn. If it's idle, tell it “check the inbox”.</p>
+    </form>
+    <section class="card" id="activity" aria-label="Activity"></section>
+  </aside>
+</div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="viewer" aria-label="Screenshot"><img alt=""><div class="foot"><span class="small muted grow"></span><button class="btn" type="button">Close</button></div></dialog>
+
+<script nonce="__NONCE__">
+"use strict";
+const $ = (id) => document.getElementById(id);
+/** An element. props: class, on<Event> handlers, k (keeps focus over a redraw), the rest as attributes. Strings become text. */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === "class") el.className = v;
+    else if (k === "k") el.dataset.k = v;
+    else if (k === "value" || k === "checked" || k === "open") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false && kid !== "") el.append(kid);
+  return el;
+}
+const cap = (s) => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const sec = (ms) => (ms == null ? "" : ms >= 60000 ? `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s` : `${(ms / 1000).toFixed(1)}s`);
+const pill = (text, tone = "", title) => h("span", { class: `pill ${tone}`, title }, text);
+const isImage = (p) => /\.(png|jpe?g|webp)$/i.test(p);
+
+const VERDICT = { pass: ["Pass", "ok"], "pass-with-issues": ["Pass with issues", "warn"], fail: ["Fail", "bad"], inconclusive: ["Inconclusive", ""] };
+const SEVERITY = { blocker: "bad", major: "warn", minor: "", info: "" };
+const SEVERITIES = Object.keys(SEVERITY);
+const STATUS = { passed: ["Passed", "ok"], failed: ["Failed", "bad"], error: ["Error", "bad"], skipped: ["Skipped", ""], stopped: ["Stopped", "warn"], running: ["Running", "acc"] };
+const DATA = { read: "only looks", write: "writes test data", setup: "sets up accounts or data" };
+const RULINGS = [
+  ["false-positive", "False positive", "What did the agent get wrong?"],
+  ["intended", "Intended", "Why is it meant to be like this?"],
+  ["ignore", "Not worth fixing", "Why not?"],
+  ["accept-until", "Fine for now", "Why is it fine until then?"],
+];
+const KIND = { "false-positive": "False positive", intended: "Intended", ignore: "Not worth fixing", "accept-until": "Fine for now" };
+
+let S = null; // GET /api/state
+let R = null; // GET /api/run of the run shown
+let pinned = null; // a run picked by hand; null follows the newest
+const opened = new Map(); // details key -> open, as the person left them
+let ruling = null; // { ref, kind, reason, expires }: the finding being ruled on
+let switching = null; // { id, reason }: the flow being switched off
+
+// ------------------------------------------------------------------ talking to the server
+
+let toastTimer;
+function toast(text, bad) {
+  const t = $("toast");
+  t.textContent = text;
+  t.className = bad ? "bad" : "";
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), bad ? 9000 : 4000);
+}
+function offline(text) {
+  $("offline").textContent = text;
+  $("offline").hidden = !text;
+}
+async function get(url) {
+  const r = await fetch(url);
+  if (r.status === 403) throw new Error("This link isn't valid any more. Run qagaze dashboard in the repo and open the link it prints.");
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.output);
+  return j;
+}
+/** Run an action, say how it went, and refresh. `el`: the control used, disabled meanwhile. */
+async function act(body, done, el) {
+  if (el) el.disabled = true;
+  try {
+    const r = await fetch("/api/action", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!j.ok) toast(j.output.split("\n").find((l) => l.trim())?.replace(/^qagaze: /, "") ?? "That didn't work", true);
+    else if (j.note) toast(cap(j.note), true);
+    else toast(done);
+    return j.ok;
+  } catch {
+    toast("The dashboard isn't answering. Nothing was changed.", true);
+    return false;
+  } finally {
+    if (el) el.disabled = false;
+    drawn.clear(); // also puts a control back when its action failed
+    await refresh(true);
+  }
+}
+
+// ------------------------------------------------------------------ drawing
+
+const drawn = new Map();
+/** Redraw a section when its data changed, but never under someone's cursor in a field. */
+function draw(id, data, build, force) {
+  const box = $(id);
+  const key = JSON.stringify(data);
+  if (!force && drawn.get(id) === key) return;
+  const at = box.contains(document.activeElement) ? document.activeElement : null;
+  if (!force && at?.matches("select, input[type=text], input[type=date], textarea")) return;
+  drawn.set(id, key);
+  const kids = build();
+  box.hidden = !kids;
+  box.replaceChildren(...(kids ?? []).flat(Infinity).filter(Boolean));
+  if (at?.dataset.k) box.querySelector(`[data-k="${CSS.escape(at.dataset.k)}"]`)?.focus({ preventScroll: true });
+}
+function fold(key, open, cls, summary, ...body) {
+  return h("details", { class: cls, open: opened.get(key) ?? open, ontoggle: (e) => opened.set(key, e.target.open) }, h("summary", { k: key }, summary), body);
+}
+function shot(rel, caption, bad) {
+  const src = `/runs/${encodeURIComponent(R.id)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+  return h("button", { class: `shot${bad ? " bad" : ""}`, type: "button", "aria-label": `Enlarge: ${caption}`, onClick: () => view(src, caption) }, h("img", { src, alt: "", loading: "lazy" }));
+}
+function view(src, caption) {
+  const d = $("viewer");
+  d.querySelector("img").src = src;
+  d.querySelector("img").alt = caption;
+  d.querySelector("span").textContent = caption;
+  d.showModal();
+}
+$("viewer").querySelector("button").addEventListener("click", () => $("viewer").close());
+$("viewer").addEventListener("click", (e) => e.target === $("viewer") && $("viewer").close());
+
+/** When a run started: its startedAt, else the time in its id (YYYYMMDD-HHMMSS-<sha>). */
+function runTime(r) {
+  const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(r.id);
+  const d = r.startedAt ? new Date(r.startedAt) : m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+  return d ? d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : r.id;
+}
+function runLabel(r) {
+  const how = r.state === "running" ? "running" : r.state === "interrupted" ? "interrupted" : r.verdict ? VERDICT[r.verdict]?.[0] ?? r.verdict : r.gate?.status === "passed" ? "checks passed" : `checks ${r.gate?.status ?? "?"}`;
+  return [runTime(r), r.kind === "crawl" && "crawl", how].filter(Boolean).join(" · ");
+}
+
+function runBadge() {
+  if (R.state === "running") return pill("Running", "acc big");
+  if (R.state === "interrupted") return pill("Interrupted", "warn big");
+  if (R.verdict) return pill(VERDICT[R.verdict]?.[0] ?? R.verdict, `${VERDICT[R.verdict]?.[1] ?? ""} big`);
+  if (R.nothingRan) return pill("Nothing was tested", "warn big");
+  return R.gate?.status === "passed" ? pill("Checks passed", "ok big") : pill(`Checks ${R.gate?.status ?? "unknown"}`, "bad big");
+}
+
+function flowRow(f, open) {
+  const [label, tone] = STATUS[f.status] ?? [f.status, ""];
+  const done = f.steps.filter((s) => s.status === "passed").length;
+  const head = [pill(label, tone), h("span", { class: "grow" }, f.title || f.id, " ", h("span", { class: "small muted" }, f.steps.length ? `${done}/${f.steps.length} steps` : "", f.ms ? ` · ${sec(f.ms)}` : ""))];
+  const why = f.error && h("p", { class: `small ${f.status === "skipped" ? "muted" : "t-bad"}` }, f.error.split("\n")[0]);
+  if (!f.steps.length) return h("li", null, h("div", { class: "flow plain" }, head[0], h("div", { class: "grow" }, f.title || f.id, why)));
+  return h("li", null, fold(`flow:${R.id}:${f.id}`, open, "", head, why, h("ul", { class: "steps" }, f.steps.map((s) => {
+    const bad = s.status === "failed";
+    return h("li", null, s.screenshot ? shot(s.screenshot, `${f.id}, step ${s.name}`, bad) : h("div", { class: "none muted" }, "no screenshot"),
+      h("div", null, h("span", { class: bad ? "t-bad" : s.status === "skipped" ? "muted" : "t-ok" }, bad ? "Failed " : s.status === "skipped" ? "Skipped " : "✓ "), s.name, h("span", { class: "muted" }, ` ${sec(s.ms)}`)),
+      s.error && h("div", { class: bad ? "t-bad" : "muted" }, s.error.split("\n")[0]));
+  }))));
+}
+
+function drawRun() {
+  const newest = S.runs[0];
+  draw("run", [R, S.runs, pinned], () => {
+    if (!R) return [h("div", { class: "head" }, h("h2", null, "Run")), h("p", null, "No runs yet. Check the plan, approve it, then tell your agent “run QA”.")];
+    const running = R.state === "running";
+    const out = [];
+    out.push(h("div", { class: "head" }, h("h2", null, R.run?.kind === "crawl" ? "Crawl" : "Run"), runBadge(),
+      h("div", { class: "end" },
+        pinned && newest.id !== R.id && h("button", { class: "btn link", type: "button", k: "newest", onClick: () => pick(null) }, newest.state === "running" ? "Follow the run that's going on" : "Back to the newest"),
+        h("label", null, h("span", { class: "sr" }, "Run shown"), h("select", { k: "runs", onChange: (e) => pick(e.target.value === newest.id ? null : e.target.value) }, S.runs.map((r) => h("option", { value: r.id, selected: r.id === R.id }, runLabel(r))))),
+        R.report && !running && h("a", { class: "btn", href: R.report, target: "_blank", rel: "noopener" }, "Full report"),
+        running && h("button", { class: "btn danger", type: "button", k: "stop", onClick: (e) => act({ type: "stop", run: R.id }, "Stopped the flow that was running", e.target) }, "Stop this flow"))));
+    if (running) {
+      const L = R.live;
+      const done = L.flows.filter((f) => f.status !== "running").length;
+      const total = Math.max(L.total, L.flows.length);
+      const bar = h("i");
+      bar.style.width = `${total ? (100 * done) / total : 0}%`;
+      out.push(h("div", { class: "progress", role: "progressbar", "aria-label": "Flows finished", "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done }, bar));
+      const cur = L.current;
+      out.push(h("div", { class: "live" },
+        h("div", null,
+          h("p", null, total ? `${done} of ${plural(total, "flow")} done` : "Starting the app…"),
+          cur && h("p", null, "Now: ", h("b", null, cur.name), h("span", { class: "muted" }, ` in ${cur.flow}`)),
+          h("ul", { class: "rows" }, L.flows.map((f) => flowRow(f, false)))),
+        L.newestShot && isImage(L.newestShot) && h("div", null, shot(L.newestShot, "Newest screenshot"), h("p", { class: "small muted" }, "Newest screenshot"))));
+      return out;
+    }
+    if (R.state === "interrupted") out.push(h("p", { class: "box warn" }, "This run ended before it finished: the process that ran it is gone. What it captured is below; run QA again for a result."));
+    if (R.nothingRan) out.push(h("p", { class: "box warn" }, `${R.nothingRan}. The plan below says why.`));
+    if (R.summary) out.push(h("p", { class: "summary" }, R.summary));
+    else if (R.state === "finished" && !R.nothingRan) out.push(h("p", { class: "muted" }, "The agent hasn't judged this run yet. Its verdict and findings show up here when it has."));
+    const errors = R.problems?.errors ?? [];
+    const overtaken = (R.problems?.warnings ?? []).filter((w) => w.startsWith("a person "));
+    if (errors.length || overtaken.length)
+      out.push(h("div", { class: `box ${errors.length ? "bad" : "warn"}` },
+        h("p", null, errors.length ? "The agent's judgment needs a fix before the report is complete:" : "Your triage changes what the verdict should be:"),
+        h("ul", { class: "bullets" }, [...errors, ...overtaken].slice(0, 5).map((x) => h("li", null, plain(x)))),
+        h("button", { class: "btn", type: "button", k: "rejudge", onClick: (e) => act({ type: "message", text: `Re-judge run ${R.id} and run \`qagaze report\` again: ${[...errors, ...overtaken].slice(0, 5).map(plain).join("; ")}` }, "Asked the agent to re-judge this run", e.target) }, "Ask the agent to re-judge")));
+    const g = R.gate;
+    if (g) out.push(h("p", { class: "small muted meta" }, [`${g.passed} of ${plural(g.total, "flow")} passed`, g.failed && `${g.failed} failed`, g.skipped && `${g.skipped} skipped`, R.run?.mode && `mode ${R.run.mode}`, R.run?.baseUrl, R.run?.durationMs && sec(R.run.durationMs)].filter(Boolean).join(" · ")));
+    const flows = R.flows ?? R.live.flows;
+    if (flows.length) out.push(h("ul", { class: "rows" }, flows.map((f) => flowRow(f, f.status === "failed" || f.status === "error"))));
+    return out;
+  });
+}
+/** A CLI message for people: without the command it ends with. */
+const plain = (s) => cap(String(s).replace(/\s*\((?:re-judge: )?edit judgments\.json[^)]*\)/, ""));
+
+// ------------------------------------------------------------------ findings
+
+function findingRow(f) {
+  const images = (f.evidence ?? []).filter(isImage);
+  const step = f.step != null && R.flows?.find((x) => x.id === f.flow)?.steps.find((s) => s.index === f.step);
+  const where = [f.id, f.flow && (step ? `${f.flow}, step ${step.name}` : f.flow), String(f.category ?? "").replace("-", " ")].filter(Boolean).join(" · ");
+  const said = [["Impact", f.impact], ["Expected", f.expected], ["Actual", f.actual], ["Likely cause", f.cause], ["Suggested fix", f.fix], ["Details", f.detail]].filter(([, v]) => v);
+  const repro = Array.isArray(f.repro) ? f.repro : [];
+  const key = `finding:${R.id}:${f.ref}`;
+  return h("li", null, fold(key, f.severity === "blocker" && !f.accepted, "finding",
+    [h("div", { class: "grow" },
+      h("div", { class: "pills" }, pill(cap(f.severity), f.accepted ? "" : SEVERITY[f.severity]), f.priority && pill(f.priority.toUpperCase(), f.priority === "p0" || f.priority === "p1" ? "bad" : "acc", S.priorities.find((p) => p.id === f.priority)?.text),
+        f.confidence === "low" && pill("Needs a look", "warn", "The agent isn't sure about this one"), f.ledger === "regressed" && pill("Came back", "bad", "It was fixed before"), f.accepted && pill(KIND[f.accepted.kind] ?? f.accepted.kind)),
+      h("div", { class: "name" }, f.title || "(no title)"), h("div", { class: "small muted" }, where)),
+    images[0] && h("img", { class: "thumb", src: `/runs/${encodeURIComponent(R.id)}/${images[0].split("/").map(encodeURIComponent).join("/")}`, alt: "", loading: "lazy" })],
+    h("div", { class: "body" },
+      (said.length > 0 || repro.length > 0) && h("dl", null, said.slice(0, 3).map(term), repro.length > 0 && h("div", null, h("dt", null, "Steps to reproduce"), h("dd", null, h("ol", null, repro.map((x) => h("li", null, x))))), said.slice(3).map(term)),
+      images.length > 0 && h("div", { class: "evidence" }, images.map((e, i) => shot(e, `${f.title}, evidence ${i + 1}`))),
+      f.accepted ? acceptedPart(f) : rulePart(f))));
+}
+const term = ([k, v]) => h("div", null, h("dt", null, k), h("dd", null, v));
+
+function acceptedPart(f) {
+  return h("div", { class: "rule" }, h("p", null, `${KIND[f.accepted.kind] ?? f.accepted.kind}: ${f.accepted.reason}`),
+    h("div", { class: "btns" }, h("button", { class: "btn", type: "button", k: `undo:${f.ref}`, onClick: (e) => act({ type: "undecide", run: R.id, decision: f.accepted.id, title: f.title }, "Taken back: it counts again", e.target) }, "Undo")),
+    h("p", { class: "small muted" }, "Saved in ", h("code", null, f.accepted.file), ". It stays out of later runs too."));
+}
+
+function rulePart(f) {
+  const target = { run: R.id, finding: f.ref, title: f.title };
+  const agent = f.agentSeverity ?? f.severity;
+  const parts = [];
+  if (f.triageable)
+    parts.push(h("div", { class: "fields" },
+      h("label", null, "Priority", h("select", { k: `prio:${f.ref}`, onChange: (e) => triage(e.target, { ...target, priority: e.target.value }, e.target.value ? `Priority ${e.target.value.toUpperCase()} saved` : "Priority cleared") },
+        h("option", { value: "" }, "Not set"), S.priorities.map((p) => h("option", { value: p.id, selected: p.id === f.priority }, `${p.id.toUpperCase()}: ${p.text}`)))),
+      h("label", null, "Severity", h("select", { k: `sev:${f.ref}`, onChange: (e) => triage(e.target, { ...target, severity: e.target.value }, e.target.value ? `Severity set to ${e.target.value}` : "Back to the agent's severity") },
+        h("option", { value: "" }, `${cap(agent)} (the agent's)`), SEVERITIES.filter((s) => s !== agent).map((s) => h("option", { value: s, selected: !!f.agentSeverity && s === f.severity }, cap(s)))))));
+  else parts.push(h("p", { class: "small muted" }, "This is a problem with the test or its setup, not a bug in the app, so it has no priority."));
+  if (f.triageNote) parts.push(h("p", { class: "small muted" }, `Note: ${f.triageNote}`));
+  if (f.decisionShown) parts.push(h("p", { class: "box" }, `Marked ${(KIND[f.decisionShown.kind] ?? f.decisionShown.kind).toLowerCase()}: ${f.decisionShown.reason}. It still counts, because a scripted check failed.`));
+  if (ruling?.ref === f.ref && ruling.run === R.id) parts.push(rulingForm(f, target));
+  else
+    parts.push(h("div", { role: "group", "aria-label": "Not a problem?" }, h("p", { class: "small muted" }, "Not a problem? Say so and it won't come back."),
+      h("div", { class: "btns" }, RULINGS.map(([kind, label]) => h("button", { class: "btn", type: "button", k: `rule:${f.ref}:${kind}`, onClick: () => { ruling = { run: R.id, ref: f.ref, kind, reason: "", expires: "" }; drawFindings(true); $("reason")?.focus(); } }, label)))));
+  return h("div", { class: "rule" }, parts);
+}
+async function triage(el, body, done) {
+  el.blur(); // so the redraw isn't held back by the field
+  await act({ type: "triage", ...body }, done, el);
+}
+
+function rulingForm(f, target) {
+  const [, label, ask] = RULINGS.find(([k]) => k === ruling.kind);
+  const cancel = () => { const back = `rule:${f.ref}:${ruling.kind}`; ruling = null; drawFindings(true); document.querySelector(`[data-k="${CSS.escape(back)}"]`)?.focus(); };
+  return h("form", { class: "form", onKeydown: (e) => e.key === "Escape" && cancel(), onSubmit: async (e) => {
+    e.preventDefault();
+    const { kind, reason, expires } = ruling;
+    if (await act({ type: "decide", ...target, kind, reason, expires: expires || undefined }, `Marked ${label.toLowerCase()}`, e.submitter)) { ruling = null; drawFindings(true); }
+  } },
+    h("label", null, `${label}. ${ask}`, h("input", { type: "text", id: "reason", required: true, maxlength: 500, autocomplete: "off", value: ruling.reason, onInput: (e) => (ruling.reason = e.target.value) })),
+    ruling.kind === "accept-until" && h("label", null, "Until", h("input", { type: "date", required: true, min: new Date().toLocaleDateString("en-CA"), value: ruling.expires, onInput: (e) => (ruling.expires = e.target.value) })),
+    f.source === "check" && h("p", { class: "small muted" }, "A scripted check failed here, so it keeps counting. Your answer is shown next to it."),
+    h("div", { class: "btns" }, h("button", { class: "btn primary", type: "submit" }, "Save"), h("button", { class: "btn", type: "button", onClick: cancel }, "Cancel")));
+}
+
+/** As in report.html: the team's priority decides, else the severity (a blocker ranks with the P0s, a major with the P1s). */
+const urgent = (f) => f.severity === "blocker" || (f.priority ? f.priority === "p0" || f.priority === "p1" : f.severity === "major");
+const rank = (f) => (f.priority ? Number(f.priority.slice(1)) : SEVERITIES.indexOf(f.severity));
+const order = (a, b) => rank(a) - rank(b) || SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
+
+function drawFindings(force) {
+  const open = (R?.findings ?? []).filter((f) => !f.accepted).sort(order);
+  const accepted = (R?.findings ?? []).filter((f) => f.accepted);
+  $("nav-findings").textContent = open.length ? ` (${open.length})` : "";
+  draw("findings", [R?.id, R?.findings, ruling && [ruling.ref, ruling.kind]], () => {
+    if (!R?.findings) return null;
+    const group = (title, list) => list.length > 0 && h("div", { class: "group" }, h("h3", null, `${title} (${list.length})`), h("ul", { class: "rows" }, list.map(findingRow)));
+    return [h("div", { class: "head" }, h("h2", null, "Findings"), h("span", { class: "small muted" }, SEVERITIES.map((s) => [s, open.filter((f) => f.severity === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(" · "))),
+      !open.length && h("p", null, accepted.length ? "Nothing left to look at: every finding is marked as not a problem." : "No findings in this run."),
+      group("Fix before release", open.filter(urgent)), group("Polish and questions", open.filter((f) => !urgent(f))),
+      accepted.length > 0 && fold(`accepted:${R.id}`, false, "", [h("span", null, `Marked as not a problem (${accepted.length})`)], h("ul", { class: "rows" }, accepted.map(findingRow)))];
+  }, force);
+}
+
+function drawChecklist() {
+  const MARK = { pass: ["✓", "t-ok", "Passed"], issue: ["!", "t-warn", "Has issues"], fail: ["✕", "t-bad", "Failed"], "not-tested": ["–", "muted", "Not tested"] };
+  draw("checklist", R?.checklist, () => {
+    const list = R?.checklist ?? [];
+    if (!list.length) return null;
+    const n = (r) => list.filter((x) => x.result === r).length;
+    return [h("div", { class: "head" }, h("h2", null, "What was checked"), h("span", { class: "small muted" }, [`${n("pass")} passed`, n("issue") && `${n("issue")} with issues`, n("fail") && `${n("fail")} failed`, n("not-tested") && `${n("not-tested")} not tested`].filter(Boolean).join(" · "))),
+      h("div", { class: "checks" }, [...new Set(list.map((x) => x.area))].map((area) => h("section", null, h("h3", null, area), h("ul", null, list.filter((x) => x.area === area).map((x) => {
+        const [mark, tone, label] = MARK[x.result] ?? ["?", "", x.result];
+        return h("li", null, h("span", { class: `mark ${tone}`, "aria-hidden": "true" }, mark), h("span", { class: "grow" }, h("span", { class: "sr" }, `${label}: `), x.check, x.finding && ` (${x.finding})`, x.note && h("span", { class: "muted" }, ` · ${x.note}`)));
+      })))))];
+  });
+}
+
+// ------------------------------------------------------------------ plan
+
+function drawPlan(force) {
+  const P = S.plan;
+  const approved = S.approved;
+  const current = approved && P?.run && approved.mode === P.mode && String(approved.flows) === String(P.run.map((f) => f.id));
+  draw("plan", [P, S.mode, S.disabled, approved, switching?.id], () => {
+    const head = h("div", { class: "head" }, h("h2", null, "Plan"), P?.baseUrl && h("span", { class: "small muted" }, `${P.baseUrl} · app ${P.app.split(" with `")[0]}`));
+    if (!P || P.error) return [head, h("p", { class: "box bad" }, `The plan can't be made: ${P?.error ?? "no answer"}`)];
+    const rows = [...P.run.map((f) => ({ ...f, why: null })), ...P.skip];
+    return [head,
+      h("fieldset", null, h("legend", { class: "small muted" }, "What a run may change"), h("div", { class: "modes" }, S.modes.map((m) => h("label", null,
+        h("input", { type: "radio", name: "mode", k: `mode:${m.id}`, checked: m.id === S.mode, onChange: (e) => act({ type: "mode", mode: m.id }, `Mode is now ${m.id}`, e.target) }), h("span", null, h("b", null, cap(m.id)), cap(m.text)))))),
+      P.modeWarning && h("p", { class: "box warn" }, cap(P.modeWarning)),
+      rows.length ? [h("h3", null, `${plural(P.run.length, "flow")} will run`, P.skip.length ? `, ${P.skip.length} won't` : ""), h("ul", { class: "rows" }, rows.map(planRow))] : h("p", null, "No flows yet. Ask your agent to “start QA”: it reads the app and drafts them."),
+      P.needs.length > 0 && h("div", { class: "box" }, h("h3", null, "Needed from you"), h("ul", { class: "bullets" }, P.needs.map((x) => h("li", null, cap(x))))),
+      P.gaps.length > 0 && fold("gaps", false, "", [h("span", null, `Not covered yet (${P.gaps.length})`)], h("ul", { class: "bullets" }, P.gaps.map((x) => h("li", null, x)))),
+      rows.length > 0 && h("div", { class: "box approve" }, current ? h("p", null, `You approved this plan at ${time(approved.t)}.`, approved.unread ? " The agent hasn't read it yet." : "")
+        : [h("p", { class: "grow" }, approved ? "The plan changed since you approved it." : "Happy with this? Approve it and your agent starts at its next turn."), h("button", { class: "btn primary", type: "button", k: "approve", onClick: (e) => act({ type: "approve" }, "Plan approved. The agent starts at its next turn.", e.target) }, "Approve plan")])];
+  }, force);
+}
+function planRow(f) {
+  const off = S.disabled[f.id] !== undefined;
+  const flip = (enabled, reason, el) => act({ type: "flow", id: f.id, enabled, reason }, `${enabled ? "Switched on" : "Switched off"} ${f.id}`, el);
+  const cancel = () => { switching = null; drawPlan(true); document.querySelector(`[data-k="${CSS.escape(`flow:${f.id}`)}"]`)?.focus(); };
+  return h("li", { class: "flow" },
+    h("input", { class: "switch", type: "checkbox", role: "switch", k: `flow:${f.id}`, "aria-label": `Run ${f.title}`, checked: !off, onChange: (e) => {
+      if (e.target.checked) return flip(true, undefined, e.target);
+      switching = { id: f.id, reason: "" };
+      drawPlan(true);
+      $("why")?.focus();
+    } }),
+    h("div", { class: "grow" }, h("div", null, f.title, " ", h("span", { class: "small muted" }, f.title === f.id ? "" : f.id, ` · ${DATA[f.data]}`)),
+      f.why && h("div", { class: "small muted" }, `Won't run: ${off ? S.disabled[f.id] || "switched off" : f.why}`),
+      switching?.id === f.id && h("form", { class: "form", onKeydown: (e) => e.key === "Escape" && cancel(), onSubmit: async (e) => { e.preventDefault(); const why = switching.reason; if (await flip(false, why, e.submitter)) { switching = null; drawPlan(true); } } },
+        h("label", null, "Why? (optional)", h("input", { type: "text", id: "why", maxlength: 200, autocomplete: "off", value: switching.reason, onInput: (e) => (switching.reason = e.target.value) })),
+        h("div", { class: "btns" }, h("button", { class: "btn primary", type: "submit" }, "Switch off"), h("button", { class: "btn", type: "button", onClick: cancel }, "Cancel")))));
+}
+
+// ------------------------------------------------------------------ your agent
+
+function time(t) {
+  const d = new Date(t);
+  const today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString([], { ...(today ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" });
+}
+function drawActivity() {
+  draw("activity", S.inbox, () => [h("div", { class: "head" }, h("h2", null, "Activity"), S.inbox.unread > 0 && h("span", { class: "small muted" }, `${S.inbox.unread} not read by the agent yet`)),
+    S.inbox.items.length ? h("ul", { class: "rows list", tabindex: "0", "aria-label": "What you did, newest first" }, S.inbox.items.map((e) => h("li", null, h("span", { class: e.ok === false ? "t-bad" : "" }, e.finding ? e.text.replace(`${e.run}:`, "") : e.text), h("div", { class: "small muted" }, time(e.t), e.unread ? " · not read yet" : " · read"))))
+      : h("p", { class: "small muted" }, "What you do here is listed here, and the agent reads it too.")]);
+}
+for (const text of ["Run QA", "Build the scripts", "Crawl every page"])
+  $("suggest").append(h("button", { class: "btn chip", type: "button", onClick: () => { $("text").value = text; $("text").focus(); } }, text));
+$("message").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return $("text").focus();
+  if (await act({ type: "message", text }, "Sent to the agent's inbox", e.submitter)) $("text").value = "";
+});
+$("text").addEventListener("keydown", (e) => (e.ctrlKey || e.metaKey) && e.key === "Enter" && $("message").requestSubmit());
+
+// ------------------------------------------------------------------ the loop
+
+function pick(id) {
+  pinned = id;
+  refresh(true);
+}
+let going = null;
+let again = false;
+async function refresh(now) {
+  if (going) {
+    if (now) again = true; // what's under way may have asked before the change
+    return going;
+  }
+  going = (async () => {
+    do {
+      again = false;
+      try {
+        S = await get("/api/state");
+        if (pinned && !S.runs.some((r) => r.id === pinned)) pinned = null;
+        const id = pinned ?? S.runs[0]?.id;
+        R = id ? await get(`/api/run?id=${encodeURIComponent(id)}`) : null;
+        offline("");
+        document.body.classList.toggle("no-runs", !R);
+        document.title = `${S.runs[0]?.state === "running" ? "Running · " : ""}${S.repo} · QAGaze`;
+        $("title").replaceChildren("QAGaze ", h("span", { class: "muted" }, [S.repo, S.branch].filter(Boolean).join(" · ")));
+        drawRun();
+        drawFindings();
+        drawChecklist();
+        drawPlan();
+        drawActivity();
+      } catch (e) {
+        offline(e instanceof TypeError ? "The dashboard stopped. Run qagaze dashboard in the repo to start it again." : e.message);
+      }
+    } while (again);
+  })();
+  await going;
+  going = null;
+}
+async function loop() {
+  if (!document.hidden) await refresh();
+  setTimeout(loop, S?.runs[0]?.state === "running" ? 1000 : 3000);
+}
+document.addEventListener("visibilitychange", () => !document.hidden && refresh());
+loop();
+</script>
+</body>
+</html>

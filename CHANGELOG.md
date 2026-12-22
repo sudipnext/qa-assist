@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+### QA like a QA engineer
+
+- **`PRACTICES.md`**, a QA handbook the agent follows (managed, refreshed by `qagaze update`): test by
+  risk, the kinds of QA pass, what to cover in a feature beyond the happy path (inputs and edges, wrong
+  input, permissions, reload/back/double submit, persistence, empty states, failures, phone layout,
+  keyboard use), oracles, how to write a finding, severity examples, flaky vs real, a release checklist,
+  and what to do before the app runs. `knowledge/app.md` becomes the coverage map (the test plan).
+- **QA modes**: `qa.config.json` `mode` is `read-only`, `standard` (default) or `full`, the user's one
+  choice of how much QA may change. Flows declare `data: read | write | setup` (default `write`) and
+  `qagaze run` skips the flows the mode doesn't allow (`--mode` for one run). `full` is the only mode that
+  signs up test accounts or seeds/resets a local database, and warns on a URL that isn't local. The
+  playbook spells out the rules for accounts and databases.
+- **Switch flows off**: `qagaze flows --disable <ids> [--reason "…"]` / `--enable <ids>` (`disabled` in
+  `qa.config.json`). QA runs skip them and the plan, summary and report say so.
+- **`qagaze plan`**: what a run would test and skip, in which mode, what each flow does to data, what it
+  needs from you (.env.qa names, a mode, a running app) and the coverage map's gaps. The agent shows it
+  before the first run and whenever the mode, URL or flow set changes.
+- **No app to test**: `--url <base>` on `doctor`, `plan`, `crawl` and `run` tests a copy the user runs
+  (their localhost, a preview, staging) without editing the config; QAGaze then starts nothing. The
+  playbook's new section F: check whether the app can run here, and if not, ask once for a URL and
+  meanwhile write the test plan, draft flows and review the branch for risk.
+- **In-depth reports**: findings may carry `impact`, `repro`, `expected`, `actual`, `cause`, `fix` and
+  `confidence`; `qagaze report` warns when a blocker or major lacks impact, expected or actual. The
+  report groups findings into "Fix before release" and "Polish and questions", folds the analysis with
+  every screenshot under each finding, marks low-confidence findings "Needs a look", and shows a
+  `checklist` ("What was checked": pass, issue, fail, not tested).
+- **False positives**: `qagaze decide --kind false-positive` records that a finding was wrong; it's
+  suppressed in later runs like `intended`, and the agent writes down what it misread. Each finding in
+  the report shows how to mark it. `qagaze decisions --remove <id>` takes a decision back and reopens the
+  bug it closed.
+- **`qagaze triage`** sets a bug's priority (`p0`-`p3`) or replaces the agent's severity, with a note. It's
+  kept in the ledger file, survives later runs, sorts the report and `qagaze bugs`, and `qagaze report`
+  accepts a verdict that follows the person's severity instead of the agent's.
+- **`qagaze dashboard`**, a local page to follow QA and steer it: the plan and mode, a live run with each
+  screenshot as it's taken, findings with their evidence, and buttons for all of the above, plus messages to
+  the agent. It listens on 127.0.0.1 only and needs the key in the link it prints; each action runs the CLI's
+  own command. **`qagaze inbox`** tells the agent what the user did or asked there.
+
+### Crawl
+
+- `qagaze crawl` waits for pages that still look unfinished (an empty main area, a spinner or skeleton,
+  "Loading…", a DOM that keeps changing), up to `crawl.settleMs` (default 5000, `0` = don't wait), so a
+  slow page's LCP, late layout shifts and late content are caught. Pages that are ready aren't slowed down.
+  One that never finishes is marked `unsettled` in the report.
+
+### Fixed
+
+- A run in which every flow was skipped looked like a pass. The run, `summary.md` and `report.html` now say
+  that nothing was tested, and `qagaze report` refuses a pass for it.
+- Reporting an older run again could reopen a bug fixed since, count it twice or mark a regressed bug fixed.
+  Bugs a later run has touched are now left alone.
+- `qagaze doctor --url` no longer fails on flows with `restart: before` (they're skipped for that run), and
+  a broken `qa.config.json` is a clear usage error (exit 2) in every command.
+
 ## 0.6.0
 
 ### Renamed to QAGaze

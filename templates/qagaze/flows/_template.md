@@ -3,6 +3,9 @@ id: example
 title: What this flow proves, in one line
 tags: [smoke]
 requires: []
+data: write          # what it does to data: read (only looks) · write (creates/changes its own test data,
+                     # then cleans up) · setup (signs up accounts, seeds or resets data). The QA mode
+                     # (qa.config.json "mode") decides which run: read-only → read; standard → +write; full → all
 # Optional, for a journey split into parts (one flow per whole journey is the default):
 # after: [other-flow-id]   run after these flows; skipped if one of them didn't pass
 # restart: before          restart the app first (app.restart, or app.stop + app.start)

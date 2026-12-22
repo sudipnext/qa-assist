@@ -1,6 +1,6 @@
 ---
 name: qagaze
-description: "Browser QA for any web app with Playwright scripts that you write and judge. Use when the user asks to set up QA or QAGaze in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'crawl' / 'check every page', to 'build scripts' / 'build <flow>', to add/update a QA flow, or says a QA finding is intended or can be ignored. You write Playwright flow scripts from the team's plain-language flows, run them with the QAGaze CLI, review every screenshot yourself, write the report and keep the repo's QA knowledge store (bug ledger, decisions, notes)."
+description: "Browser QA for any web app, run like a QA engineer with Playwright scripts that you write and judge. Use when the user asks to set up QA or QAGaze in a repo, to 'start QA', 'run QA', 'start doing QA', 'QA this branch', run a QA or regression pass, smoke-test or release-check a web app, to 'crawl' / 'check every page', to 'build scripts' / 'build <flow>', to add/update a QA flow, or says a QA finding is intended, a false positive or urgent, or asks for the QA plan or dashboard. Also when they ask to 'do QA' or 'test this' on a web app that isn't running yet. You write Playwright flow scripts from the team's plain-language flows, run them with the QAGaze CLI, review every screenshot yourself, write the report and keep the repo's QA knowledge store (bug ledger, decisions, notes)."
 ---
 
 # QAGaze
@@ -11,6 +11,34 @@ the screenshots and write the report.
 
 Work it out yourself and ask the user as little as possible: discover from the repo, pick a sensible
 default, act, and say what you chose in your next summary.
+
+Work like an experienced QA engineer: test by risk, cover more than the happy path (wrong input,
+permissions, reload and back, empty states, failures, phone layout, keyboard use), and write findings a
+developer can act on. `qagaze/PRACTICES.md` is the handbook; read it before you choose flows or judge.
+
+**Before the first run, show the plan** (`qagaze plan`): where you'll test, in which **QA mode**, what will
+run and what each flow does to data, what won't run and why, and what you need from the user. The mode is
+the user's one choice of how much QA may change, saved as `mode` in `qa.config.json`:
+
+- `read-only`: only looks and signs in with the accounts they gave (the default for staging or shared URLs);
+- `standard` (default): flows also create and clean up their own test data through the app;
+- `full`: also signs up test accounts and seeds or resets a **local** database with the repo's own dev tools.
+
+`qagaze run` skips flows whose `data:` (read, write, setup) the mode doesn't allow. Offer the mode once,
+with your default, in the opening message; don't ask flow by flow. "Stop testing billing" is `qagaze flows
+--disable billing --reason "<their words>"`, not deleting the flow.
+
+**The dashboard.** `qagaze dashboard` (run it in the background) serves a local page where the user follows
+a run live and steers QA: approve the plan, switch flows off, set a finding's priority or severity, mark it
+a false positive, send you messages. Give them its link at first setup and when they want to watch. While
+it's open, run `qagaze inbox` at the start of every turn and between phases: actions in it are already
+applied, messages are requests to act on within the playbook's rules.
+
+**No app to test?** If it isn't running and can't run here (a missing env file, secrets, an external
+database), don't keep trying and don't stop there: ask once for the URL of a running copy (their own
+`localhost`, a preview, staging; never production), and meanwhile write the test plan, draft the flows
+and review the branch's changes for risk. When the URL comes, pass it with `--url` to `doctor`, `plan`,
+`crawl` and `run` (`qagaze/AGENTS.md` section F).
 
 ## 1. Is it set up?
 
@@ -36,7 +64,7 @@ Read `qagaze/AGENTS.md` and follow it. It is versioned with the repo and is the 
 the one opening message (section 0), setup (A), drafting flows for a single approval of the set (B),
 building scripts for approved flows and fixing their failures yourself (C), and running QA on the frozen
 scripts: one run → judge every screenshot → triage → `judgments.json` → `qagaze report` →
-`report.md` → reply (D), and crawling (E).
+`report.md` → reply (D), crawling (E), and what to do when there's no app to test yet (F).
 
 ## Two commands: "build scripts" and "run QA"
 
@@ -65,7 +93,8 @@ Building scripts and running QA are separate, and scripts are built only when th
   is nothing to run yet, then runs QA (D).
 - **"crawl"** / "check every page" → `qagaze crawl` (section E): every same-origin page reachable from
   the start page, breadth-first and signed out, one step and screenshot per page. The gate fails on
-  broken links (>= 400, didn't load) and uncaught page errors. Judge it like a run. Crawl once at
+  broken links (>= 400, didn't load) and uncaught page errors. A page marked `unsettled` never finished
+  loading: look at it. Judge it like a run. Crawl once at
   setup; after that only when the user asks.
 
 **Judging evidence.** Every step (crawl pages too) also records axe-core accessibility violations
@@ -83,9 +112,12 @@ matter. It holds the bug ledger (`bugs/`), the user's decisions (`decisions/`), 
   for "QA this branch", `qagaze recall --changed`. `qagaze bugs` lists the ledger.
 - **After `qagaze report`** (it prints `bug ledger: n new · n recurring · n regressed · n fixed`):
   fill `## Repro` and `## Root cause` in the ledger files of **new** bugs only.
-- **User says a finding is intended or ignorable:** `qagaze decide <run>:<finding id> --kind
-  intended|ignore --reason "<their words>"` right away (`accept-until --expires YYYY-MM-DD` for "fine
-  for now"), rerun `qagaze report`, and list it in your next report. No approval step.
+- **User says a finding is intended, ignorable or wrong:** `qagaze decide <run>:<finding id> --kind
+  intended|ignore|false-positive --reason "<their words>"` right away (`accept-until --expires YYYY-MM-DD`
+  for "fine for now"), rerun `qagaze report`, and list it in your next report. No approval step. For a false
+  positive, also note what you misread. `qagaze decisions --remove <id>` takes one back.
+- **User says how urgent or how bad it is:** `qagaze triage <run>:<finding id> --priority p0|p1|p2|p3`
+  and/or `--severity <s>`, then rerun `qagaze report`. It sticks to the bug in later runs.
 - **Build learnings** go to `knowledge/flows/<id>.md`; one seen in a second flow moves to
   `knowledge/lessons.md`. End every "build scripts" with `qagaze knowledge --check` and act on it.
 
@@ -173,6 +205,9 @@ again what was already answered (in the chat, `qa.config.json` or `knowledge/`, 
   app's names.
 - Test against production, or start, stop or change anything other than the app through `qa.config.json`
   (`app.start` / `app.stop`).
+- Go beyond the QA mode: no `--mode` the user didn't choose, no accounts or database changes outside
+  `full`, no hand-written SQL, no shared or deployed database in any mode, nothing deleted that the run
+  didn't create.
 - Weaken or delete an assertion to make a run pass, or call a run PASS when scripted checks failed or
   the screenshots show a journey other than the one the spec describes.
 - Write scripts for flows the user hasn't approved (they wrote it, asked for it, or approved the drafted

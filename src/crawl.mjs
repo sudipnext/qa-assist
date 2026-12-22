@@ -10,11 +10,11 @@ import { clearRunFiles, flowLine, killTree, LiveLog } from "./live.mjs";
 import { crawlLine, gateCounts, timingLine } from "./report.mjs";
 import { currentHarnessPid, engineVersion, readLatest, relinkLatest, resolveBrowser, runFlow } from "./run.mjs";
 import { scrubDir, scrubText } from "./scrub.mjs";
-import { c, displayCheck, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, resolveHeaded, secretValues, stamp, UsageError } from "./util.mjs";
+import { c, displayCheck, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, resolveHeaded, secretValues, stamp, UsageError, withUrl } from "./util.mjs";
 
 export const CRAWL_SCRIPT = path.join(PKG_ROOT, "runtime", "crawl.flow.mjs");
 export const DEFAULT_EXCLUDE = "(logout|log-out|signout|sign-out|delete|remove)";
-export const CRAWL_DEFAULTS = { start: "/", depth: 3, maxPages: 50, include: [], exclude: [DEFAULT_EXCLUDE] };
+export const CRAWL_DEFAULTS = { start: "/", depth: 3, maxPages: 50, settleMs: 5000, include: [], exclude: [DEFAULT_EXCLUDE] };
 
 export const CRAWL_HELP = `qagaze crawl [options]
 
@@ -28,10 +28,12 @@ No flow scripts needed. Signed out: it never logs in.
   --include <regex>    only follow links whose path matches, repeatable
   --exclude <regex>    don't follow links whose path matches, repeatable; replaces the default
                        ${DEFAULT_EXCLUDE} (keep logout in yours)
-  --headed / --headless, --skip-start, --keep-app   as for \`qagaze run\`
+  --url <base>, --headed / --headless, --skip-start, --keep-app   as for \`qagaze run\`
 
 Settings: flags, else qa.config.json "crawl": { "start", "depth", "maxPages", "include",
 "exclude" } (regex strings, matched case-insensitively against path + query), else the defaults.
+A page that still looks unfinished once its requests settle (nothing in its main area, a spinner,
+"Loading…") gets up to "settleMs" more (config only, default 5000; 0 = don't wait).
 
 Not visited but listed: other origins (external), excluded paths, links past --depth or
 --max-pages, more than 5 query variants of one path, non-HTML files. #fragments are the same page.
@@ -72,19 +74,20 @@ export function crawlSettings(args = {}, cfg = {}) {
     start,
     depth: int("--depth", args.depth, 0) ?? int("crawl.depth", cfg.depth, 0) ?? CRAWL_DEFAULTS.depth,
     maxPages: int("--max-pages", args["max-pages"], 1) ?? int("crawl.maxPages", cfg.maxPages, 1) ?? CRAWL_DEFAULTS.maxPages,
+    settleMs: int("crawl.settleMs", cfg.settleMs, 0) ?? CRAWL_DEFAULTS.settleMs,
     include: list("--include", args.include) ?? list("crawl.include", cfg.include) ?? CRAWL_DEFAULTS.include,
     exclude: list("--exclude", args.exclude) ?? list("crawl.exclude", cfg.exclude) ?? CRAWL_DEFAULTS.exclude,
   };
 }
 
 export async function cmdCrawl(argv) {
-  const args = parseArgs(argv, { start: "string", depth: "string", "max-pages": "string", include: "multi", exclude: "multi", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", help: "bool" });
+  const args = parseArgs(argv, { start: "string", depth: "string", "max-pages": "string", include: "multi", exclude: "multi", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", url: "string", help: "bool" });
   if (args.help) return console.log(CRAWL_HELP), 0;
   if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
   if (args._.length) throw new UsageError(`unexpected argument: ${args._[0]} (use --start <path>)`);
   const qaDir = findQaDir();
   const repoDir = path.dirname(qaDir);
-  const config = loadConfig(qaDir);
+  const config = withUrl(loadConfig(qaDir), args.url);
   const settings = crawlSettings(args, config.crawl);
   try {
     if (new URL(settings.start, config.app.baseUrl).origin !== new URL(config.app.baseUrl).origin) throw new Error("other origin");

@@ -26,7 +26,12 @@ export async function ensureApp(config, qaDir, runDir, { skipStart = false, log 
     return { started: false, reused: true };
   }
   if (skipStart || !start) {
-    throw Object.assign(new Error(`app is not reachable at ${baseUrl}${healthPath}` + (start ? "" : " and qa.config.json has no app.start")), { code: 3 });
+    const why = config.urlOverride
+      ? " (--url): is it running, and can this machine reach it?"
+      : start
+        ? ""
+        : " and qa.config.json has no app.start: start it yourself and pass --url <its URL>, or set app.start";
+    throw Object.assign(new Error(`app is not reachable at ${baseUrl}${healthPath}${why}`), { code: 3 });
   }
   const child = await startApp(config, qaDir, runDir, log);
   return { started: true, child, reused: false };

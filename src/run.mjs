@@ -5,13 +5,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, w
 import { createRequire } from "node:module";
 import path from "node:path";
 import { captureLogs, ensureApp, restartApp, restartPlan, stopApp } from "./app.mjs";
+import { MODE_TEXT, modeBlocker, modeProblem, modeWarning } from "./modes.mjs";
 import { afterBlocker, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, parseDuration, selectFlows } from "./flows.mjs";
 import { buildRunOutputs } from "./collect.mjs";
 import { resolveBudgets } from "./budgets.mjs";
-import { gateCounts, notBuiltLine, reuseSwitches, timingLine } from "./report.mjs";
+import { gateCounts, notBuiltLine, NOTHING_RAN, nothingRan, reuseSwitches, timingLine } from "./report.mjs";
 import { clearFlowPid, clearRunFiles, flowLine, killTree, LiveLog, qaEventFromLogLine, stopAllRequested, takeStop, writeFlowPid } from "./live.mjs";
 import { scrubDir, scrubText, scrubZip } from "./scrub.mjs";
-import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, resolveHeaded, secretValues, sha12, stamp, UsageError } from "./util.mjs";
+import { c, displayCheck, findBrowser, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, resolveHeaded, secretValues, sha12, stamp, UsageError, withUrl } from "./util.mjs";
 
 const HARNESS = path.join(PKG_ROOT, "src", "harness.mjs");
 const require_ = createRequire(import.meta.url);
@@ -23,6 +24,10 @@ export const RUN_HELP = `qagaze run [options]
   --headed            show the browser for this run
   --headless          hide the browser for this run
                       (default: QA_HEADED in the env or .env.qa, else qa.config.json browser.headed)
+  --mode <mode>       read-only, standard or full for this run (default: qa.config.json mode,
+                      else standard); flows whose \`data:\` the mode doesn't allow are skipped
+  --url <base>        test the app running at this URL instead of app.baseUrl (the user's own
+                      machine, a preview, staging); QAGaze starts, stops and restarts nothing
   --skip-start        don't start the app; fail if it isn't up
   --keep-app          leave the app running if QAGaze started it
   --fail-fast         end each flow at its first failed step (soft steps too)
@@ -55,13 +60,15 @@ Exit: 0 all scripted checks passed (skipped unbuilt flows don't count), 1 a chec
 was stopped, or (--strict) a flow isn't built, 2 usage/config, 3 app not reachable.`;
 
 export async function cmdRun(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", env: "multi", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", "fail-fast": "bool", strict: "bool", env: "multi", url: "string", mode: "string", help: "bool" });
   if (args.help) return console.log(RUN_HELP), 0;
   if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
   const extraEnv = parseExtraEnv(args.env ?? [], { only: args.only });
   const qaDir = findQaDir();
   const repoDir = path.dirname(qaDir);
-  const config = loadConfig(qaDir);
+  const config = withUrl(loadConfig(qaDir), args.url);
+  if (args.mode !== undefined && modeProblem(args.mode)) throw new UsageError(`--mode: ${modeProblem(args.mode)}`);
+  const mode = args.mode ?? config.mode;
 
   const allFlows = orderFlows(listFlows(qaDir));
   const selected = selectFlows(allFlows, { only: args.only, tag: args.tag });
@@ -81,7 +88,8 @@ export async function cmdRun(argv) {
     throw new UsageError(missing.length ? `no scripts to run; flows without a script: ${missing.join(", ")} (write qagaze/scripts/<id>.flow.mjs)` : "no flows selected");
   }
 
-  for (const f of flows) if (f.restart === "before") restartPlan(config, f.id); // config error: exit 2 before anything runs
+  // With --url QAGaze doesn't run the app, so it can't restart it: those flows are skipped, not a config error.
+  for (const f of flows) if (f.restart === "before" && !config.urlOverride) restartPlan(config, f.id); // config error: exit 2 before anything runs
   const envFile = parseEnvFile(path.join(qaDir, ".env.qa"));
   const secrets = secretValues(envFile, config);
   const headed = resolveHeaded({ args, config, envFile });
@@ -108,6 +116,8 @@ export async function cmdRun(argv) {
     sha: git(["rev-parse", "HEAD"], repoDir),
     dirty: git(["status", "--porcelain"], repoDir) ? true : sha ? false : null,
     baseUrl: config.app.baseUrl,
+    // The QA mode (modes.mjs): what this run was allowed to change. skippedByMode: the flows it left out.
+    mode,
     tool: PKG.version,
     engine: engineVersion(),
     browser: browser.path ?? "playwright chromium",
@@ -140,6 +150,24 @@ export async function cmdRun(argv) {
   process.on("SIGTERM", onSignal);
   const unbuiltReasons = new Map(skipUnbuilt ? unbuilt.map((f) => [f.id, unbuiltReason(f)]) : []);
   for (const f of unbuilt.filter((f) => unbuiltReasons.has(f.id))) console.log(c.yellow(`${args.strict ? "error" : "skip"}: ${f.id}: ${unbuiltReasons.get(f.id)} (${f.state})${args.strict ? "; fails the gate (--strict)" : ""}`));
+  // Built flows this run leaves out: switched off by a person (`--only <one id>`, building, still runs it),
+  // not allowed by the mode, or needing an app restart QAGaze can't do with --url.
+  const leftOut = new Map();
+  run.skippedByMode = [];
+  run.disabled = [];
+  for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) {
+    if (fullRun && config.disabled[f.id] !== undefined) {
+      leftOut.set(f.id, `disabled: ${config.disabled[f.id] || "switched off"} (qagaze flows --enable ${f.id})`);
+      run.disabled.push(f.id);
+    } else if (modeBlocker(mode, f)) {
+      leftOut.set(f.id, modeBlocker(mode, f));
+      run.skippedByMode.push(f.id);
+    } else if (f.restart === "before" && config.urlOverride) leftOut.set(f.id, "restart: before, but --url points at an app QAGaze doesn't run");
+  }
+  console.log(c.dim(`mode ${mode}: ${MODE_TEXT[mode]}`));
+  const risky = modeWarning(mode, config.app.baseUrl);
+  if (risky) console.log(c.yellow(`warning: ${risky}`));
+  for (const [id, why] of leftOut) console.log(c.yellow(`skip: ${id}: ${why}`));
   for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) if (f.state === "stale" || f.state === "unstamped")
     console.log(c.yellow(`warning: ${f.id}: script is ${f.state} (flow spec changed or never stamped); regenerate it and run \`qagaze stamp ${f.id}\``));
   for (const f of flows.filter((f) => !unbuiltReasons.has(f.id))) if (f.state === "drift")
@@ -156,7 +184,7 @@ export async function cmdRun(argv) {
     const outcomes = new Map(notRun.map((n) => [n.id, `not run: ${n.reason}`]));
     for (const [i, f] of flows.entries()) {
       live.flowBegin(f, i + 1);
-      const blocked = stopAllRequested(runDir) ? "run stopped (qagaze stop --all)" : unbuiltReasons.get(f.id) ?? afterBlocker(f, outcomes);
+      const blocked = stopAllRequested(runDir) ? "run stopped (qagaze stop --all)" : unbuiltReasons.get(f.id) ?? leftOut.get(f.id) ?? afterBlocker(f, outcomes);
       if (!blocked && f.restart === "before") {
         const r = await restartApp(config, qaDir, runDir, app, { flowId: f.id, log: (m) => console.log(c.dim(m)) });
         app = r.handle;
@@ -197,6 +225,7 @@ export async function cmdRun(argv) {
   if (scrub.redactions) console.log(c.yellow(`scrub: redacted ${scrub.redactions} secret occurrence(s) in ${scrub.files} file(s)`));
 
   console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red(`GATE ${out.gate.status.toUpperCase()}`)}  ${gateCounts(out.gate)}${notRun.length ? `, ${notRun.length} not run` : ""}`);
+  if (nothingRan(out)) console.log(c.yellow(`warning: ${NOTHING_RAN}, so this run says nothing about the app (\`qagaze plan\` lists why)`));
   console.log(`time:    ${timingLine(run.timing)}`);
   if (run.reuse) console.log(c.yellow(`build run (reused state): ${reuseSwitches(run)}; the final recorded run goes without it`));
   if (run.changedDuringRun.length) console.log(c.yellow(`warning: scripts changed during the run: ${run.changedDuringRun.join(", ")} (not a frozen run; run again for a result from the saved scripts)`));

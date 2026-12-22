@@ -4,6 +4,8 @@ import path from "node:path";
 import { c, parseArgs, readJson, resolveRunDir } from "./util.mjs";
 import { FAVICON, MARK_SVG, PRODUCT, TAGLINE } from "./brand.mjs";
 import { LEDGER_LABEL, ledgerLine, ledgerMarkdown, ledgerSkipReason, qaDirOfRun, updateLedger, withBlock, withLedgerBlock } from "./knowledge.mjs";
+import { MODES } from "./modes.mjs";
+import { PRIORITY_TEXT, triageOf } from "./triage.mjs";
 import { decisionsLine, decisionsMarkdown, loadDecisions, reviewLines, ruleFindings, WONTFIX_KINDS } from "./decisions.mjs";
 
 export const VERDICTS = ["pass", "pass-with-issues", "fail", "inconclusive"];
@@ -12,6 +14,10 @@ export const CATEGORIES = ["product-bug", "visual", "content", "ux", "accessibil
 export const SOURCES = ["check", "agent", "network", "console"];
 const STEP_VERDICTS = ["ok", "issue", "fail", "not-viewed"];
 const MATCHES_SPEC = ["yes", "no"];
+export const CONFIDENCE = ["high", "medium", "low"];
+export const CHECK_RESULTS = ["pass", "issue", "fail", "not-tested"];
+/** The in-depth fields a finding may carry (all optional): plain strings, `repro` a list of steps. */
+const DEPTH_FIELDS = ["impact", "expected", "actual", "cause", "fix"];
 
 export const REPORT_HELP = `qagaze report [run-dir]
 
@@ -44,9 +50,11 @@ export { resolveRunDir };
 
 /**
  * Check the agent's judgments against the run. Returns { errors, warnings }. `suppressed`: indexes of findings
- * an active decision accepts; they don't push the verdict (the gate rules still apply in full).
+ * an active decision accepts; they don't push the verdict (the gate rules still apply in full). `severities`:
+ * index -> the severity a person set (qagaze triage). The agent's verdict must fit the findings, but a person's
+ * call never makes it invalid: only a severity both agree on is an error, the rest is a warning to re-judge.
  */
-export function validateJudgments(j, results, runDir, { suppressed = new Set() } = {}) {
+export function validateJudgments(j, results, runDir, { suppressed = new Set(), severities = new Map() } = {}) {
   const errors = [];
   const warnings = [];
   const flows = new Map(results.flows.map((f) => [f.id, f]));
@@ -61,9 +69,17 @@ export function validateJudgments(j, results, runDir, { suppressed = new Set() }
     errors.push(`verdict "${j.verdict}" not allowed: the gate failed (scripted checks are facts). Use "fail", or "inconclusive" when every failure is a test bug, environment or flaky`);
   if (results.gate.status === "stopped" && (j.verdict === "pass" || j.verdict === "pass-with-issues"))
     errors.push(`verdict "${j.verdict}" not allowed: a flow was stopped before it finished. Rerun it, or use "inconclusive"`);
-  const counted = findings.filter((f, i) => !suppressed.has(i));
-  if (counted.some((f) => f?.severity === "blocker") && j.verdict !== "fail") errors.push('a blocker finding requires verdict "fail"');
-  if (j.verdict === "pass" && counted.some((f) => f?.severity === "major")) errors.push('verdict "pass" with a major finding: use "pass-with-issues" or "fail"');
+  if (nothingRan(results) && (j.verdict === "pass" || j.verdict === "pass-with-issues"))
+    errors.push(`verdict "${j.verdict}" not allowed: every flow was skipped, so nothing was tested. Use "inconclusive"`);
+  const counted = findings.map((f, i) => ({ agent: f?.severity, now: severities.get(i) ?? f?.severity, i })).filter((x) => !suppressed.has(x.i));
+  const agreed = (s) => counted.some((x) => x.agent === s && x.now === s);
+  const now = (s) => counted.some((x) => x.now === s);
+  if (agreed("blocker") && j.verdict !== "fail") errors.push('a blocker finding requires verdict "fail"');
+  else if (now("blocker") && j.verdict !== "fail") warnings.push('a person set a finding to blocker: the verdict should be "fail" (edit judgments.json and run `qagaze report` again)');
+  if (j.verdict === "pass" && agreed("major")) errors.push('verdict "pass" with a major finding: use "pass-with-issues" or "fail"');
+  else if (j.verdict === "pass" && now("major")) warnings.push('a person set a finding to major: the verdict should be "pass-with-issues" or "fail" (edit judgments.json and run `qagaze report` again)');
+  if (j.verdict === "fail" && results.gate.status === "passed" && counted.some((x) => x.agent === "blocker") && !now("blocker"))
+    warnings.push('a person lowered the blocker and the gate passed: the verdict can be "pass-with-issues" now (edit judgments.json and run `qagaze report` again)');
 
   findings.forEach((f, i) => {
     const at = `findings[${i}]${f?.title ? ` "${String(f.title).slice(0, 50)}"` : ""}`;
@@ -74,6 +90,24 @@ export function validateJudgments(j, results, runDir, { suppressed = new Set() }
     if (f?.flow != null && !flows.has(f.flow)) errors.push(`${at}: unknown flow "${f.flow}"`);
     if (f?.flow != null && f?.step != null && !stepOf(f.flow, f.step)) errors.push(`${at}: flow ${f.flow} has no step ${f.step}`);
     for (const e of f?.evidence ?? []) if (!existsSync(path.resolve(runDir, e))) errors.push(`${at}: evidence not found in run dir: ${e}`);
+    for (const k of DEPTH_FIELDS) if (f?.[k] != null && typeof f[k] !== "string") errors.push(`${at}: ${k} must be a string`);
+    if (f?.repro != null && !(Array.isArray(f.repro) && f.repro.every((x) => typeof x === "string"))) errors.push(`${at}: repro must be a list of steps (strings)`);
+    if (f?.confidence != null && !CONFIDENCE.includes(f.confidence)) errors.push(`${at}: confidence must be one of ${CONFIDENCE.join(", ")}`);
+    const real = !["test-bug", "environment", "flaky"].includes(f?.category);
+    if (real && (f?.severity === "blocker" || f?.severity === "major")) {
+      const missing = ["impact", "expected", "actual"].filter((k) => !f?.[k]);
+      if (missing.length) warnings.push(`${at}: a ${f.severity} finding needs the analysis a developer acts on: add ${missing.join(", ")}`);
+    }
+  });
+  const ids = new Set(findings.map((f) => f?.id).filter(Boolean));
+  if (j.checklist != null && !Array.isArray(j.checklist)) errors.push("checklist must be an array");
+  (Array.isArray(j.checklist) ? j.checklist : []).forEach((x, i) => {
+    const at = `checklist[${i}]`;
+    if (!x?.area || !x?.check) errors.push(`${at}: area and check are required`);
+    if (!CHECK_RESULTS.includes(x?.result)) errors.push(`${at}: result must be one of ${CHECK_RESULTS.join(", ")}`);
+    if (x?.finding != null && !ids.has(x.finding)) errors.push(`${at}: finding "${x.finding}" isn't a finding id`);
+    if ((x?.result === "issue" || x?.result === "fail") && !x?.finding) warnings.push(`${at}: an ${x.result} should name its finding id`);
+    if (x?.result === "not-tested" && !x?.note) warnings.push(`${at}: not-tested needs a note saying why`);
   });
   steps.forEach((s, i) => {
     if (!stepOf(s?.flow, s?.step)) errors.push(`steps[${i}]: unknown step ${s?.flow} #${s?.step}`);
@@ -129,13 +163,19 @@ export function buildReport(runDir, { quiet = false } = {}) {
   const qaDir = qaDirOfRun(runDir);
   const all = qaDir ? loadDecisions(qaDir) : [];
   const ruled = judgments && Array.isArray(judgments.findings) ? ruleFindings(all, judgments.findings, results) : [];
+  // Triage (qagaze triage): the team's priority and severity, kept on the ledger's bug files. The
+  // report shows the person's severity instead of the agent's; judgments.json keeps the agent's.
+  const triage = judgments && qaDir && Array.isArray(judgments.findings) ? triageOf(qaDir, judgments.findings, results) : [];
   if (judgments && !errors.length) {
     const suppressed = new Set(ruled.flatMap((r, i) => (r?.suppressed ? [i] : [])));
-    ({ errors, warnings } = validateJudgments(judgments, results, runDir, { suppressed }));
+    const severities = new Map(triage.flatMap((t, i) => (t?.userSeverity ? [[i, t.userSeverity]] : [])));
+    ({ errors, warnings } = validateJudgments(judgments, results, runDir, { suppressed, severities }));
   }
   warnings.push(...frozenWarnings(results.run));
   for (const d of all.filter((x) => x.error)) warnings.push(`decision ${d.rel} is ignored: ${d.error}`);
   const decisions = { all, ruled };
+
+  const view = judgments && !errors.length ? applyTriage(judgments, triage) : judgments;
 
   // Bug ledger (qagaze/knowledge/bugs): updated once the judgments validate; build runs never touch it.
   let ledger = null;
@@ -146,7 +186,7 @@ export function buildReport(runDir, { quiet = false } = {}) {
     else if (qaDir) {
       const decided = new Map(ruled.filter((r) => r && WONTFIX_KINDS.has(r.decision.meta.kind)).map((r) => [r.fingerprint, r.decision.id]));
       ledger = updateLedger({ qaDir, runDir, results, judgments, decided });
-      updateMarkdown(path.join(runDir, "report.md"), (md) => withLedgerBlock(md, ledgerMarkdown(ledger, judgments.findings)));
+      updateMarkdown(path.join(runDir, "report.md"), (md) => withLedgerBlock(md, ledgerMarkdown(ledger, view.findings)));
     }
   }
   // The decisions block: always in report.md / summary.md once there are decisions, so nothing disappears silently.
@@ -157,7 +197,7 @@ export function buildReport(runDir, { quiet = false } = {}) {
 
   const prevJ = results.run.previousRun ? readJson(path.join(runDir, "..", results.run.previousRun, "judgments.json")) : null;
   const prevKeys = new Set((prevJ?.findings ?? []).map(findingKey));
-  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : judgments, { prevKeys, hasPrev: !!prevJ, errors, ledger, decisions: { all, ruled: errors.length ? [] : ruled } }));
+  writeFileSync(path.join(runDir, "report.html"), html(results, errors.length ? null : view, { prevKeys, hasPrev: !!prevJ, errors, ledger, decisions: { all, ruled: errors.length ? [] : ruled } }));
   return { errors, warnings, ledger, decisions };
 }
 
@@ -183,6 +223,36 @@ function markDecisions(file, j, ruled) {
     else if (r) f.decision = r.decision.id;
   });
   if (JSON.stringify(j.findings) !== before) writeFileSync(file, JSON.stringify(j, null, 2) + "\n");
+}
+
+/** A copy of the judgments with the team's triage applied: severity a person set, and the priority (theirs alone). */
+export function applyTriage(judgments, triage) {
+  const view = structuredClone(judgments);
+  (view.findings ?? []).forEach((f, i) => {
+    const t = triage[i];
+    if (!f || typeof f !== "object") return;
+    for (const k of ["priority", "triageNote", "agentSeverity"]) delete f[k];
+    if (!t) return;
+    if (t.priority) f.priority = t.priority;
+    if (t.triageNote) f.triageNote = t.triageNote;
+    if (t.userSeverity && t.userSeverity !== f.severity) {
+      f.agentSeverity = f.severity;
+      f.severity = t.userSeverity;
+    }
+  });
+  return view;
+}
+
+/** Every selected flow was skipped (the mode, switched off, not built, missing env): a green gate that proves nothing. */
+export function nothingRan(results) {
+  return results.flows.length > 0 && results.flows.every((f) => f.status === "skipped") && !results.gate.appFailed;
+}
+export const NOTHING_RAN = "Nothing was tested: every flow was skipped";
+
+/** "read-only: skipped create-project, signup" / "standard"; null for runs from before the modes. */
+export function modeLine(run) {
+  if (!MODES.includes(run?.mode)) return null;
+  return `${run.mode}${run.skippedByMode?.length ? `: skipped ${run.skippedByMode.join(", ")}` : ""}`;
 }
 
 /** Why a run isn't frozen (a reuse switch, scripts changed mid-run, or unbuilt scripts ran). Old runs: none. */
@@ -240,6 +310,7 @@ export function crawlProblems(p) {
   if (p.pageErrors?.length) out.push(`uncaught error: ${p.pageErrors[0]}`);
   if (p.consoleErrors) out.push(`${p.consoleErrors} console error${p.consoleErrors > 1 ? "s" : ""}`);
   if (p.failedRequests) out.push(`${p.failedRequests} failed request${p.failedRequests > 1 ? "s" : ""}`);
+  if (p.unsettled) out.push(`still unfinished when captured: ${p.unsettled}`);
   return out;
 }
 
@@ -266,7 +337,9 @@ function html(r, j, { prevKeys, hasPrev, errors, ledger, decisions }) {
   const stepJ = new Map((j?.steps ?? []).map((s) => [`${s.flow}#${s.step}`, s]));
   const ledgerOf = new Map((j?.findings ?? []).map((f, i) => [f, ledger?.findings[i] ?? null]));
   const ruleOf = new Map((j?.findings ?? []).map((f, i) => [f, decisions.ruled[i] ?? null]));
-  const bySeverity = (a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
+  // A finding nobody prioritised ranks by its severity: a blocker with the P0s, a major with the P1s.
+  const prio = (f) => (f.priority ? Number(f.priority.slice(1)) : SEVERITIES.indexOf(f.severity));
+  const bySeverity = (a, b) => prio(a) - prio(b) || SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity);
   // Findings an active decision accepts leave the findings list and its tally; failed checks never do.
   const findings = (j?.findings ?? []).filter((f) => !ruleOf.get(f)?.suppressed).sort(bySeverity);
   const accepted = (j?.findings ?? []).filter((f) => ruleOf.get(f)?.suppressed).sort(bySeverity);
@@ -274,7 +347,7 @@ function html(r, j, { prevKeys, hasPrev, errors, ledger, decisions }) {
   const verdict = j?.verdict;
   const badge = verdict
     ? `<span class="pill big ${VERDICT_TONE[verdict]}">${VERDICT_LABEL[verdict]}</span>`
-    : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${r.gate.status === "passed" ? "Checks passed · not judged yet" : r.gate.status === "stopped" ? "Run stopped · not judged yet" : "Checks failed · not judged yet"}</span>`;
+    : `<span class="pill big ${r.gate.status === "passed" ? "neutral" : "bad"}">${nothingRan(r) ? "Nothing was tested" : r.gate.status === "passed" ? "Checks passed · not judged yet" : r.gate.status === "stopped" ? "Run stopped · not judged yet" : "Checks failed · not judged yet"}</span>`;
   const isNew = (f) => hasPrev && !prevKeys.has(findingKey(f));
   const LEDGER_TONE = { new: "accent", recurring: "neutral", regressed: "bad" };
   // With a ledger, its status is the pill (test-bug / environment findings get none); without one, "New" vs the last run.
@@ -288,7 +361,7 @@ function html(r, j, { prevKeys, hasPrev, errors, ledger, decisions }) {
 
   const card = (label, value, sub = "") => `<div class="metric"><div class="lbl">${label}</div><div class="val">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
   const metrics = [
-    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}${Object.entries(r.gate.checks ?? {}).filter(([, x]) => x.failed).map(([k]) => ` · ${k}`).join("")}</span>`),
+    card("Scripted checks", `${r.gate.passed} / ${r.gate.total}`, nothingRan(r) ? `<span class="t-warn">nothing ran</span>` : r.gate.status === "passed" ? `<span class="t-ok">gate green</span>` : `<span class="t-bad">gate red${r.gate.appFailed ? " · app down" : r.gate.status === "stopped" ? " · stopped" : ""}${Object.entries(r.gate.checks ?? {}).filter(([, x]) => x.failed).map(([k]) => ` · ${k}`).join("")}</span>`),
     j
       ? card("Findings", `${sevCount("blocker")} · ${sevCount("major")} · ${sevCount("minor")}`, `blocker · major · minor · ${accepted.length} accepted by decisions`)
       : card("Findings", "–", "waiting for the agent"),
@@ -303,18 +376,53 @@ function html(r, j, { prevKeys, hasPrev, errors, ledger, decisions }) {
   const decisionNote = (d, shown) =>
     `<div class="small ${shown ? "t-warn" : "lbl"}">${shown ? "Decision (not applied: a failed scripted check is never suppressed, the gate is facts): " : "Decision: "}<b>${esc(d.meta.kind)}</b>${d.meta.expires ? ` until ${esc(d.meta.expires)}` : ""} · ${esc(d.meta.reason ?? "")} · <span class="mono">${esc(d.rel)}</span></div>`;
   const findingRow = (f) => {
-    const ev = (f.evidence ?? []).find((e) => /\.(png|jpe?g|webp)$/i.test(e));
+    const imgs = (f.evidence ?? []).filter((e) => /\.(png|jpe?g|webp)$/i.test(e));
+    const ev = imgs[0];
     const where = [f.flow && (f.step != null ? `${f.flow} › #${f.step} ${r.flows.find((x) => x.id === f.flow)?.steps.find((s) => s.index === f.step)?.name ?? ""}` : f.flow), f.category, SOURCE_LABEL[f.source]].filter(Boolean).join(" · ");
     const rule = ruleOf.get(f);
     return `<div class="row"><span class="pill ${rule?.suppressed ? "neutral" : SEV_TONE[f.severity]}">${esc(cap(f.severity))}</span>
-<div class="grow"><div>${esc(f.title)}</div><div class="lbl small">${esc(where)}</div>${rule ? decisionNote(rule.decision, !rule.suppressed) : ""}${f.detail ? `<details><summary class="lbl small">details</summary><div class="small pre">${esc(f.detail)}</div></details>` : ""}</div>
+<div class="grow"><div>${f.priority ? `<span class="pill ${f.priority === "p0" || f.priority === "p1" ? "bad" : "neutral"}" title="${esc(PRIORITY_TEXT[f.priority] ?? "")}">${esc(f.priority.toUpperCase())}</span> ` : ""}${esc(f.title)}${f.agentSeverity ? ` <span class="lbl small" title="${esc(f.triageNote ?? "")}">severity set by the team (agent said ${esc(f.agentSeverity)})</span>` : ""}${f.confidence === "low" ? ` <span class="pill warn" title="The agent isn't sure: check it">Needs a look</span>` : ""}</div><div class="lbl small">${esc(where)}</div>${f.impact ? `<div class="small"><b>Impact:</b> ${esc(f.impact)}</div>` : ""}${rule ? decisionNote(rule.decision, !rule.suppressed) : ""}${analysis(f, imgs, rule)}</div>
 ${ledgerPill(ledgerOf.get(f)) ?? (isNew(f) ? `<span class="pill accent">New</span>` : "")}${ev ? `<img class="thumb" src="${esc(ev)}" alt="evidence" loading="lazy">` : ""}</div>`;
   };
+  // The in-depth part of a finding, folded: repro, expected vs actual, likely cause, fix, every
+  // screenshot, and how to mark it a false positive so it doesn't come back.
+  const analysis = (f, imgs, rule) => {
+    const parts = [];
+    if (f.repro?.length) parts.push(`<div><b>Steps to reproduce</b><ol>${f.repro.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>`);
+    if (f.expected || f.actual) parts.push(`<div class="kv">${f.expected ? `<div><b>Expected</b> ${esc(f.expected)}</div>` : ""}${f.actual ? `<div><b>Actual</b> ${esc(f.actual)}</div>` : ""}</div>`);
+    if (f.cause) parts.push(`<div><b>Likely cause</b> ${esc(f.cause)}</div>`);
+    if (f.fix) parts.push(`<div><b>Suggested fix</b> ${esc(f.fix)}</div>`);
+    if (f.detail) parts.push(`<div class="pre">${esc(f.detail)}</div>`);
+    if (imgs.length > 1) parts.push(`<div class="evrow">${imgs.map((e) => `<img class="thumb" src="${esc(e)}" alt="evidence" loading="lazy">`).join("")}</div>`);
+    if (j && f.id && !rule?.suppressed && f.source !== "check")
+      parts.push(`<div class="lbl">Not a bug? Tell the agent "${esc(f.id)} is a false positive" (or intended), or run <code class="cmd">qagaze decide ${esc(run.id)}:${esc(f.id)} --kind false-positive --reason "…"</code>: it stops coming back.</div>`);
+    if (!parts.length) return "";
+    const open = f.severity === "blocker" ? " open" : "";
+    return `<details${open}><summary class="lbl small">analysis${f.confidence ? ` · confidence ${esc(f.confidence)}` : ""}</summary><div class="small depth">${parts.join("")}</div></details>`;
+  };
+  // The team's priority decides which group a finding is in; without one, its severity does. A blocker always leads.
+  const isUrgent = (f) => f.severity === "blocker" || (f.priority ? f.priority === "p0" || f.priority === "p1" : f.severity === "major");
+  const urgent = findings.filter(isUrgent);
+  const polish = findings.filter((f) => !isUrgent(f));
+  const group = (label, sub, list) => (list.length ? `<div class="group"><div class="ghead"><b>${label} (${list.length})</b> <span class="lbl small">${sub}</span></div>${list.map(findingRow).join("")}</div>` : "");
+  const prioritised = findings.some((f) => f.priority);
   const findingRows = findings.length
-    ? findings.map(findingRow).join("")
+    ? group("Fix before release", `blockers, major issues${prioritised ? " and what the team marked P0 or P1" : ""}`, urgent) + group("Polish and questions", `minor issues, copy, suggestions${prioritised ? " and what the team put off (P2, P3)" : ""}; fine to ship with`, polish)
     : `<div class="lbl small">${j ? (accepted.length ? "No findings outside the ones accepted by decisions." : "No findings.") : "The agent hasn't judged this run yet. Scripted results are below."}</div>`;
   const acceptedBox = accepted.length
     ? `<div class="card" id="accepted"><div class="head"><b>Accepted by decisions (${accepted.length})</b><span class="lbl small">not counted in the findings or the verdict · knowledge/decisions</span></div>${accepted.map(findingRow).join("")}</div>`
+    : "";
+  const checklist = Array.isArray(j?.checklist) ? j.checklist : [];
+  const CHECK_ICON = { pass: `<span class="t-ok">✓</span>`, issue: `<span class="t-warn">!</span>`, fail: `<span class="t-bad">✕</span>`, "not-tested": `<span class="lbl">–</span>` };
+  const checkCount = (x) => checklist.filter((c) => c.result === x).length;
+  const areas = [...new Set(checklist.map((c) => c.area))];
+  const checklistBox = checklist.length
+    ? `<div class="card" id="checklist"><div class="head"><b>What was checked</b><span class="lbl small">${checkCount("pass")} passed · ${checkCount("issue")} with issues · ${checkCount("fail")} failed · ${checkCount("not-tested")} not tested</span></div>${areas
+        .map((a) => `<div class="checks"><div class="lbl small">${esc(a)}</div>${checklist
+          .filter((c) => c.area === a)
+          .map((c) => `<div class="row small">${CHECK_ICON[c.result] ?? "?"}<div class="grow">${esc(c.check)}${c.note ? ` <span class="lbl">· ${esc(c.note)}</span>` : ""}</div>${c.finding ? `<span class="pill neutral">${esc(c.finding)}</span>` : ""}</div>`)
+          .join("")}</div>`)
+        .join("")}</div>`
     : "";
   const review = decisions.all.filter((d) => d.expired || d.error);
   const reviewBox = review.length
@@ -374,6 +482,9 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
   const crawlCard = r.crawl ? crawlHtml(r.crawl) : "";
   const frozenBox = frozenWarnings(run).map((w) => `<div class="card warnbox"><b>${esc(cap(w.split(":")[0]))}</b><div class="small">${esc(w.slice(w.indexOf(":") + 1).trim())}</div></div>`).join("");
   const t = run.timing;
+  const ranMode = modeLine(run);
+  const modeRow = ranMode ? `<div class="lbl small">Mode: ${esc(ranMode)} · ${esc(run.baseUrl ?? "")}</div>` : "";
+  const nothingBox = nothingRan(r) ? `<div class="card warnbox"><b>${NOTHING_RAN}</b><div class="small">The gate is green only because no check ran. See why under each flow below.</div></div>` : "";
   const timeRow = t ? `<div class="lbl small">Time (wall clock): ${esc(timingLine(t))}${run.frozen ? ` · <span class="t-ok">frozen scripts</span>` : ""}</div>` : "";
   const errBox = errors.length ? `<div class="card warnbox"><b>judgments.json has problems, so it's not shown</b><pre class="mono">${esc(errors.join("\n"))}</pre></div>` : "";
   const nb = notBuiltLine(run);
@@ -384,10 +495,10 @@ ${f.steps.length ? `<div class="steps">${steps}</div>` : ""}${detail || flowErr 
 <title>${title}: ${esc(run.repo)} ${esc(run.id)}</title><link rel="icon" type="image/svg+xml" href="${FAVICON}"><style>${CSS}</style></head><body><main>
 <div class="card"><div class="head"><div><div class="h1"><span class="mark">${MARK_SVG}</span>${title}: ${esc(run.repo)}</div>
 <div class="lbl">${esc(run.branch ?? "")}${run.sha ? ` @ ${esc(run.sha.slice(0, 7))}` : ""}${run.dirty ? " (uncommitted changes)" : ""} · ${esc(new Date(run.startedAt).toLocaleString())} · ${sec(run.durationMs)}${j?.judgedBy ? ` · judged by ${esc(j.judgedBy)}` : ""}</div></div>${badge}</div>
-<div class="metrics">${metrics}</div>${timeRow}</div>
-${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
-<div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by severity${j ? ` · ${accepted.length} accepted by decisions${accepted.length ? ` (<a href="#accepted">below</a>)` : ""}` : ""}</span></div>${findingRows}</div>
-${acceptedBox}${reviewBox}${fixedBox}${crawlCard}${flowCards}${net}${notRun}${notBuilt}
+<div class="metrics">${metrics}</div>${modeRow}${timeRow}</div>
+${nothingBox}${frozenBox}${errBox}${j?.summary ? `<div class="card"><div class="lbl">Agent summary</div><div class="voice">${esc(j.summary)}</div></div>` : ""}
+<div class="card"><div class="head"><b>Findings</b><span class="lbl small">sorted by ${prioritised ? "priority, then severity" : "severity"}${j ? ` · ${accepted.length} accepted by decisions${accepted.length ? ` (<a href="#accepted">below</a>)` : ""}` : ""}</span></div>${findingRows}</div>
+${checklistBox}${acceptedBox}${reviewBox}${fixedBox}${crawlCard}${flowCards}${net}${notRun}${notBuilt}
 <div class="lbl small foot">${esc(run.id)} · results.json · judgments.json · review.md · summary.md · qagaze ${esc(run.tool)} · ${esc(run.engine ?? "")}<br>${esc(TAGLINE)}</div>
 </main><dialog id="lb"><img id="lbimg" alt=""><div id="lbcap" class="lbl small"></div></dialog>
 <script>const d=document.getElementById("lb"),i=document.getElementById("lbimg"),c=document.getElementById("lbcap");
@@ -460,7 +571,7 @@ main{max-width:1100px;margin:0 auto;padding:24px 16px}.card{background:var(--car
 .head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:8px}.h1{font-size:20px;font-weight:500}.mark{color:var(--acc);display:inline-flex;vertical-align:-3px;margin-right:8px}
 .lbl{color:var(--muted);font-size:13px}.small{font-size:12px}.grow{flex:1;min-width:0}.mono,pre{font-family:ui-monospace,Menlo,monospace;font-size:12px}
 pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px;white-space:pre-wrap;color:var(--muted);margin:12px 0 0}
-.pre{white-space:pre-wrap}.pill{font-size:12px;padding:2px 8px;border-radius:var(--radius);white-space:nowrap}.pill.big{font-size:14px;padding:4px 12px}
+.pre{white-space:pre-wrap}.group+.group{margin-top:14px}.ghead{margin:4px 0 2px}.depth{display:grid;gap:6px;padding:6px 0}.depth ol{margin:2px 0 0 18px;padding:0}.kv{display:grid;gap:2px}.evrow{display:flex;gap:6px;flex-wrap:wrap}.cmd{user-select:all;font-family:ui-monospace,Menlo,monospace;font-size:12px}.checks{margin-top:8px}.pill{font-size:12px;padding:2px 8px;border-radius:var(--radius);white-space:nowrap}.pill.big{font-size:14px;padding:4px 12px}
 .ok{background:var(--ok-bg);color:var(--ok)}.bad{background:var(--bad-bg);color:var(--bad)}.warn{background:var(--warn-bg);color:var(--warn)}
 .neutral{background:var(--neutral);color:var(--muted)}.accent{background:var(--acc-bg);color:var(--acc)}.t-ok{color:var(--ok)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}
 .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}.metric{background:var(--neutral);border-radius:var(--radius);padding:10px 12px}

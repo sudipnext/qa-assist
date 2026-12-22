@@ -28,10 +28,12 @@ const freePort = () =>
   });
 
 test("crawl settings: flags > qa.config.json crawl > defaults", () => {
-  assert.deepEqual(crawlSettings({}, undefined), { start: "/", depth: 3, maxPages: 50, include: [], exclude: [DEFAULT_EXCLUDE] });
+  assert.deepEqual(crawlSettings({}, undefined), { start: "/", depth: 3, maxPages: 50, settleMs: 5000, include: [], exclude: [DEFAULT_EXCLUDE] });
   const cfg = { start: "/blog", depth: 1, maxPages: 9, exclude: "admin" };
-  assert.deepEqual(crawlSettings({}, cfg), { start: "/blog", depth: 1, maxPages: 9, include: [], exclude: ["admin"] });
-  assert.deepEqual(crawlSettings({ start: "/x", depth: "0", "max-pages": "2", include: ["^/docs"], exclude: ["a", "b"] }, cfg), { start: "/x", depth: 0, maxPages: 2, include: ["^/docs"], exclude: ["a", "b"] });
+  assert.deepEqual(crawlSettings({}, cfg), { start: "/blog", depth: 1, maxPages: 9, settleMs: 5000, include: [], exclude: ["admin"] });
+  assert.deepEqual(crawlSettings({ start: "/x", depth: "0", "max-pages": "2", include: ["^/docs"], exclude: ["a", "b"] }, cfg), { start: "/x", depth: 0, maxPages: 2, settleMs: 5000, include: ["^/docs"], exclude: ["a", "b"] });
+  assert.equal(crawlSettings({}, { settleMs: 0 }).settleMs, 0);
+  assert.throws(() => crawlSettings({}, { settleMs: -1 }), /crawl\.settleMs/);
   assert.throws(() => crawlSettings({ depth: "-1" }), UsageError);
   assert.throws(() => crawlSettings({ "max-pages": "0" }), UsageError);
   assert.throws(() => crawlSettings({ "max-pages": "lots" }), UsageError);
@@ -167,5 +169,18 @@ test("qagaze crawl on the fixture app", { skip: !ready && "no Chromium installed
   assert.match(k.flows[0].steps.find((s) => s.index === alt.step).name, / \/about$/);
   assert.equal(k.gate.checks.budgets.mode, "warn");
   assert.deepEqual(k.flows[0].budgets.map((b) => b.name), ["consoleErrors", "failedRequests", "lcpMs", "cls"]);
-  // A crawl step ends once the page has loaded, so content painted seconds later (slow-page) isn't in its LCP.
+  // slow-page: /help looks unfinished when it loads, so the crawl waits for the late content and its LCP is caught.
+  const lcp = k.flows[0].budgets.find((b) => b.name === "lcpMs");
+  assert.ok(lcp.breached && lcp.actual > 2500, JSON.stringify(lcp));
+  assert.match(k.flows[0].steps.find((s) => s.index === lcp.step).name, / \/help$/);
+  assert.ok(k.crawl.pages.every((p) => !p.unsettled), "every page finished in time");
+
+  // A page still loading after crawl.settleMs is captured as it is and marked.
+  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+  writeFileSync(cfgPath, JSON.stringify({ ...cfg, crawl: { settleMs: 700 } }));
+  assert.equal(qa("crawl", "--start", "/help", "--depth", "0").status, 0);
+  const slow = latest();
+  assert.equal(slow.r.crawl.settings.settleMs, 700);
+  assert.match(slow.r.crawl.pages[0].unsettled, /\w/);
+  assert.match(readFileSync(path.join(slow.dir, "summary.md"), "utf8"), /still unfinished when captured/);
 });

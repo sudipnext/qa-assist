@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadBudgets } from "./budgets.mjs";
+import { DEFAULT_MODE, modeProblem } from "./modes.mjs";
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const PKG = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"));
@@ -103,9 +104,18 @@ export function loadConfig(qaDir) {
   }
   const app = raw.app ?? {};
   const trace = raw.browser?.trace;
+  const mode = raw.mode ?? DEFAULT_MODE;
+  const disabled = raw.disabled ?? {};
+  if (typeof disabled !== "object" || Array.isArray(disabled) || Object.values(disabled).some((v) => typeof v !== "string"))
+    throw new UsageError(`${p}: disabled must be { "<flow id>": "<why>" } (qagaze flows --disable <id>)`);
+  if (modeProblem(mode)) throw new UsageError(`${p}: ${modeProblem(mode)}`);
   if (trace !== undefined && trace !== "on-failure" && trace !== "off") throw new UsageError(`${p}: browser.trace must be "on-failure" or "off" (got ${JSON.stringify(trace)})`);
   return {
     ...raw,
+    // What a QA run may change (modes.mjs): read-only, standard or full.
+    mode,
+    // Flows a person switched off (qagaze flows --disable, or the dashboard): { id: why }.
+    disabled,
     app: {
       baseUrl: app.baseUrl ?? "http://localhost:3000",
       start: app.start ?? "",
@@ -255,6 +265,25 @@ function findXwaylandAuth(dir) {
   }).filter(Boolean);
   files.sort((a, b) => b.t - a.t);
   return files[0]?.p ?? null;
+}
+
+/**
+ * `--url <base>`: test the app the user is running somewhere else (their machine, a preview, a
+ * staging URL) for this one command, without editing qa.config.json. QAGaze then never starts,
+ * stops or restarts anything: app.start, stop, restart and logs are cleared. Returns the config.
+ */
+export function withUrl(config, url) {
+  if (url === undefined) return config;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    throw new UsageError(`--url ${url}: not a URL (e.g. http://localhost:3000 or https://staging.example.com)`);
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new UsageError(`--url ${url}: must be http:// or https://`);
+  if (u.username || u.password) throw new UsageError(`--url: no credentials in the URL; sign in inside a flow with .env.qa values`);
+  const baseUrl = u.origin + u.pathname.replace(/\/+$/, "");
+  return { ...config, app: { ...config.app, baseUrl, start: "", stop: "", restart: "", logs: "" }, urlOverride: baseUrl };
 }
 
 export function parseArgs(argv, spec) {

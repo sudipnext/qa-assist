@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { sha12, UsageError } from "./util.mjs";
 import { parseFlowBudgets } from "./budgets.mjs";
+import { DATA_LEVELS } from "./modes.mjs";
 
 /** Flow scripts are qagaze/scripts/<id>.flow.mjs. */
 export const SCRIPT_EXT = ".flow.mjs";
@@ -52,7 +53,7 @@ export function listFlows(qaDir) {
   const scripts = scriptFiles.filter((f) => f.endsWith(SCRIPT_EXT));
   const k6Scripts = scriptFiles.filter((f) => f.endsWith(K6_EXT));
   const byId = new Map();
-  const blank = (id) => ({ id, title: id, tags: [], requires: [], after: [], restart: null, timeout: null, budgets: null, spec: null, specHash: null, script: null, scriptSpecHash: null });
+  const blank = (id) => ({ id, title: id, tags: [], requires: [], after: [], data: null, restart: null, timeout: null, budgets: null, spec: null, specHash: null, script: null, scriptSpecHash: null });
 
   for (const f of specs) {
     const file = path.join(flowsDir, f);
@@ -65,6 +66,8 @@ export function listFlows(qaDir) {
       tags: asList(meta.tags),
       requires: asList(meta.requires),
       after: asList(meta.after),
+      // Front matter `data:` (read | write | setup): what the flow does to data; null = write. See modes.mjs.
+      data: meta.data ? String(meta.data) : null,
       restart: meta.restart || null,
       timeout: meta.timeout || null,
       // Front matter `budgets:` (raw; budgets.mjs parses it): overrides qa.config.json budgets for this flow.
@@ -265,7 +268,7 @@ export function parseDuration(d) {
   return m ? Number(m[1]) * { ms: 1, s: 1000, m: 60_000, h: 3_600_000 }[m[2]] : null;
 }
 
-/** Check the run-related front matter (after, restart, timeout) of every flow; one error lists all problems. */
+/** Check the run-related front matter (after, data, restart, timeout) of every flow; one error lists all problems. */
 export function checkFlows(flows) {
   const ids = new Set(flows.map((f) => f.id));
   const problems = [];
@@ -274,6 +277,7 @@ export function checkFlows(flows) {
       if (d === f.id) problems.push(`${f.id}: after: lists itself`);
       else if (!ids.has(d)) problems.push(`${f.id}: after: unknown flow id "${d}"`);
     }
+    if (f.data && !DATA_LEVELS.includes(f.data)) problems.push(`${f.id}: data: "${f.data}" (use ${DATA_LEVELS.join(", ")})`);
     if (f.restart && f.restart !== "before") problems.push(`${f.id}: restart: "${f.restart}" (the only value is "before")`);
     if (f.timeout && parseDuration(f.timeout) === null) problems.push(`${f.id}: timeout: "${f.timeout}" (use e.g. 90s, 15m, 1h)`);
     for (const p of parseFlowBudgets(f.budgets).problems) problems.push(`${f.id}: ${p}`);
