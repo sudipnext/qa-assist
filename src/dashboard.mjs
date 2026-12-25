@@ -13,19 +13,20 @@
 // run (pages and downloads of the tested app among them) are served sandboxed: they can't run scripts
 // here or reach the API.
 import { spawn } from "node:child_process";
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { FAVICON, markSvg } from "./brand.mjs";
-import { loadDecisions, ruleFindings } from "./decisions.mjs";
-import { fingerprint, inLedger } from "./knowledge.mjs";
+import { describeMatch, loadDecisions, ruleFindings } from "./decisions.mjs";
+import { inLedger, ledgerId, ledgerSkipReason, loadBugs } from "./knowledge.mjs";
 import { LIVE_JSONL, pidAlive, runState } from "./live.mjs";
 import { MODE_TEXT, MODES } from "./modes.mjs";
+import { FLOW_ID_RE } from "./flows.mjs";
 import { buildPlan } from "./plan.mjs";
-import { applyTriage, NOTHING_RAN, nothingRan, validateJudgments } from "./report.mjs";
+import { applyTriage, envLine, NOTHING_RAN, nothingRan, REPORT_SCRIPT, validateJudgments } from "./report.mjs";
 import { PRIORITY_TEXT, triageOf } from "./triage.mjs";
-import { c, findQaDir, git, loadConfig, parseArgs, PKG, PKG_ROOT, readJson, UsageError } from "./util.mjs";
+import { c, findQaDir, git, loadConfig, newestRuns, parseArgs, PKG, PKG_ROOT, readJson, readText, UsageError, writeFileSafe } from "./util.mjs";
 
 const BIN = path.join(PKG_ROOT, "bin", "qagaze.mjs");
 const PAGE = path.join(PKG_ROOT, "src", "dashboard.html");
@@ -47,7 +48,7 @@ to qagaze/reports/inbox.jsonl; the agent picks it up with \`qagaze inbox\`.
 
 It listens on 127.0.0.1 only and prints a link with a key in it; open that link (it sets a cookie, and
 the key changes every time the dashboard starts). One per repo: running it again prints the link of the
-one that's running. Ctrl-C or --stop ends it.
+one that's running. Ctrl-C or --stop ends it; so does a minute on a branch without qagaze/.
 
   --port <n>   default 4477 (the next free one if taken)
   --stop       stop the dashboard of this repo`;
@@ -74,6 +75,8 @@ function reportsDir(qaDir) {
 
 export function inboxAppend(qaDir, entry) {
   const p = path.join(reportsDir(qaDir), INBOX);
+  // inbox.jsonl was deleted: its read counter would hide the new entries.
+  if (!existsSync(p)) rmSync(path.join(reportsDir(qaDir), INBOX_READ), { force: true });
   appendFileSync(p, JSON.stringify({ t: new Date().toISOString(), by: "dashboard", ...entry }) + "\n");
 }
 
@@ -99,18 +102,19 @@ function inboxState(qaDir) {
 
 /** What happened, in words. */
 export function inboxText(e) {
-  const failed = e.ok === false ? ` (FAILED: ${String(e.output ?? "").split("\n").find((l) => l.trim()) ?? "error"})` : "";
+  const error = String(e.output ?? "").split("\n").find((l) => l.trim()) ?? "error";
   const what = {
     message: () => `Message: ${e.text}`,
     approve: () => `Approved the plan${e.mode ? ` (mode ${e.mode}${e.flows ? `; ${e.flows.length ? e.flows.join(", ") : "no flows"}` : ""})` : ""}${e.text ? `: ${e.text}` : ""}`,
-    undecide: () => `Took back the decision ${e.decision}${e.title ? ` ("${e.title}")` : ""}: the finding counts again`,
+    undecide: () => (e.rule ? `Removed the rule ${e.decision} (${e.rule}): every finding it covered counts again` : `Took back the decision ${e.decision}${e.title ? ` ("${e.title}")` : ""}: the finding counts again`),
     decide: () => `Marked ${e.run}:${e.finding} ${e.kind}${e.title ? ` ("${e.title}")` : ""}: ${e.reason}`,
     triage: () => `Triaged ${e.run}:${e.finding}${e.title ? ` ("${e.title}")` : ""}: ${[e.priority && `priority ${e.priority}`, e.severity && `severity ${e.severity}`, e.note].filter(Boolean).join(" · ")}`,
     flow: () => `${e.enabled ? "Switched on" : "Switched off"} flow ${e.id}${e.reason ? `: ${e.reason}` : ""}`,
     mode: () => `Changed the mode to ${e.mode}`,
     stop: () => `Stopped run ${e.run}`,
   }[e.type];
-  return `${what ? what() : e.text ?? JSON.stringify(e)}${failed}`;
+  const text = what ? what() : e.text ?? JSON.stringify(e);
+  return e.ok === false ? `Failed: ${text} (${error.replace(/^qagaze: /, "")})` : text;
 }
 
 /** One line for the agent: the local time and what happened. */
@@ -131,7 +135,8 @@ export function cmdInbox(argv) {
   if (!items.length) return console.log(args.all ? "inbox is empty" : "nothing new in the inbox"), 0;
   const messages = items.filter((e) => e.type === "message" || e.type === "approve");
   for (const e of items) console.log(`${messages.includes(e) ? c.bold("→") : c.dim("·")} ${inboxLine(e)}`);
-  console.log(c.dim(`\n${items.length - messages.length} action(s) already applied${messages.length ? ` · ${messages.length} message(s) for you to act on` : ""}`));
+  const failed = items.filter((e) => e.ok === false && !messages.includes(e)).length;
+  console.log(c.dim(`\n${items.length - messages.length - failed} action(s) already applied${failed ? ` · ${failed} failed (nothing was changed)` : ""}${messages.length ? ` · ${messages.length} message(s) for you to act on` : ""}`));
   return 0;
 }
 
@@ -158,13 +163,10 @@ function cachedJson(p) {
 
 function listRuns(qaDir, limit = 20) {
   const dir = runsDir(qaDir);
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((id) => ID_RE.test(id) && (existsSync(path.join(dir, id, LIVE_JSONL)) || existsSync(path.join(dir, id, "results.json"))))
-    .sort()
-    .reverse()
+  return newestRuns(dir, [LIVE_JSONL, "results.json"])
+    .filter(({ id }) => ID_RE.test(id))
     .slice(0, limit)
-    .map((id) => {
+    .map(({ id, at }) => {
       const d = path.join(dir, id);
       const r = cachedJson(path.join(d, "results.json"));
       const j = cachedJson(path.join(d, "judgments.json"));
@@ -172,11 +174,12 @@ function listRuns(qaDir, limit = 20) {
         id,
         kind: r?.run?.kind ?? null, // unknown until results.json is written
         state: runState(d),
-        startedAt: r?.run?.startedAt ?? null,
+        startedAt: r?.run?.startedAt ?? new Date(at).toISOString(),
         gate: r?.gate ? { status: r.gate.status, passed: r.gate.passed, total: r.gate.total } : null,
         verdict: j?.verdict ?? null,
         findings: Array.isArray(j?.findings) ? j.findings.filter((f) => !f?.suppressed).length : null,
         mode: r?.run?.mode ?? null,
+        env: envLine(r?.run),
       };
     });
 }
@@ -214,6 +217,8 @@ export function liveState(runDir) {
   return s;
 }
 
+const ruleOf = (d) => (d?.meta.match?.fingerprint ? null : describeMatch(d?.meta.match) || null);
+
 function runDetail(qaDir, id) {
   const runDir = path.join(runsDir(qaDir), id);
   if (!ID_RE.test(id) || !existsSync(runDir)) throw new UsageError(`no run ${id}`);
@@ -222,32 +227,41 @@ function runDetail(qaDir, id) {
   const out = { id, state: runState(runDir), live: liveState(runDir), run: results?.run ?? null, gate: results?.gate ?? null, notRun: results?.notRun ?? [], report: existsSync(path.join(runDir, "report.html")) ? `/runs/${id}/report.html` : null };
   if (results) out.flows = results.flows.map((f) => ({ id: f.id, title: f.title, status: f.status, error: f.error ?? null, ms: f.ms, steps: f.steps.map((s) => ({ index: s.index, name: s.name, status: s.status, ms: s.ms, error: s.error ?? null, screenshot: s.screenshot ?? null })) }));
   if (results && nothingRan(results)) out.nothingRan = NOTHING_RAN;
-  if (results && judgments && Array.isArray(judgments.findings)) {
-    const ruled = ruleFindings(loadDecisions(qaDir), judgments.findings, results);
+  // A draft (`qagaze report --draft`) has no verdict yet: the agent is still filling it in.
+  if (results && judgments && judgments.verdict !== "" && Array.isArray(judgments.findings)) {
+    const bugs = loadBugs(qaDir, { archived: true });
+    const ruled = ruleFindings(loadDecisions(qaDir), judgments.findings, results, bugs);
     const triage = triageOf(qaDir, judgments.findings, results);
     const view = applyTriage(judgments, triage);
+    const notKept = ledgerSkipReason(results.run);
     // The same check `qagaze report` makes: a verdict a person's triage overtook, or broken judgments.
     out.problems = validateJudgments(judgments, results, runDir, {
       suppressed: new Set(ruled.flatMap((r, i) => (r?.suppressed ? [i] : []))),
       severities: new Map(triage.flatMap((t, i) => (t?.userSeverity ? [[i, t.userSeverity]] : []))),
     });
+    // `rule`: what it matches, when it isn't about one bug: taking it back concerns every finding it covers.
+    const decision = (d) => ({ id: d.id, kind: d.meta.kind, reason: d.meta.reason ?? "", file: d.rel, rule: ruleOf(d) });
     out.verdict = judgments.verdict;
     out.summary = judgments.summary;
-    out.checklist = Array.isArray(judgments.checklist) ? judgments.checklist : [];
-    out.findings = view.findings.map((f, i) => ({
+    // Broken judgments are in `problems`; the page still has to draw the rest. Findings keep their position: it's their ref.
+    out.checklist = (Array.isArray(judgments.checklist) ? judgments.checklist : []).filter((x) => x && typeof x === "object");
+    out.findings = view.findings.map((x) => (x && typeof x === "object" ? x : {})).map((f, i) => ({
       ...f,
+      evidence: (Array.isArray(f.evidence) ? f.evidence : [f.evidence]).filter((e) => typeof e === "string"),
       ref: f.id ?? String(i + 1),
       fingerprint: (() => {
         try {
-          return fingerprint(judgments.findings[i], results);
+          return ledgerId(judgments.findings[i], results, bugs);
         } catch {
           return null;
         }
       })(),
       ledger: triage[i]?.status ?? null,
-      triageable: inLedger(judgments.findings[i]),
-      accepted: ruled[i]?.suppressed ? { id: ruled[i].decision.id, kind: ruled[i].decision.meta.kind, reason: ruled[i].decision.meta.reason ?? "", file: ruled[i].decision.rel } : null,
-      decisionShown: ruled[i] && !ruled[i].suppressed ? { id: ruled[i].decision.id, kind: ruled[i].decision.meta.kind, reason: ruled[i].decision.meta.reason ?? "" } : null,
+      // Priority and severity are kept on the ledger's bug files: a bug this run can't file has to be there already.
+      triageable: inLedger(judgments.findings[i]) && (!notKept || !!triage[i]),
+      notKept: inLedger(judgments.findings[i]) ? notKept : null,
+      accepted: ruled[i]?.suppressed ? decision(ruled[i].decision) : null,
+      decisionShown: ruled[i] && !ruled[i].suppressed ? decision(ruled[i].decision) : null,
     }));
   }
   return out;
@@ -363,9 +377,10 @@ async function act(qaDir, body, plans) {
   } else if (t === "undecide") {
     const decision = str(body.decision, 200);
     if (!runOk(body.run) || !decision) throw new UsageError("which decision?");
+    const rule = ruleOf(loadDecisions(qaDir).find((d) => d.id === decision));
     res = await cli(repoDir, ["decisions", "--remove", decision]);
     if (res.ok) await rebuild(body.run);
-    entry = { type: "undecide", run: body.run, decision, title: str(body.title, 120) };
+    entry = { type: "undecide", run: body.run, decision, rule: rule ?? undefined, title: str(body.title, 120) };
   } else if (t === "triage") {
     if (!runOk(body.run) || !str(body.finding)) throw new UsageError("which finding?");
     const args = ["triage", `${body.run}:${str(body.finding)}`];
@@ -379,16 +394,16 @@ async function act(qaDir, body, plans) {
     entry = { type: "triage", run: body.run, finding: str(body.finding), title: str(body.title, 120), priority: body.priority === undefined ? undefined : str(body.priority) || "none", severity: body.severity === undefined ? undefined : str(body.severity) || "none", note: str(body.note) || undefined };
   } else if (t === "flow") {
     const id = str(body.id);
-    if (!ID_RE.test(id)) throw new UsageError("which flow?");
+    if (!FLOW_ID_RE.test(id)) throw new UsageError("which flow?");
     res = await cli(repoDir, body.enabled ? ["flows", "--enable", id] : ["flows", "--disable", id, ...(str(body.reason) ? ["--reason", str(body.reason)] : [])]);
     entry = { type: "flow", id, enabled: !!body.enabled, reason: str(body.reason) || undefined };
   } else if (t === "mode") {
     const mode = str(body.mode);
     if (!MODES.includes(mode)) throw new UsageError(`mode: one of ${MODES.join(", ")}`);
     const cfgPath = path.join(qaDir, "qa.config.json");
-    const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+    const cfg = JSON.parse(readText(cfgPath));
     cfg.mode = mode;
-    writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+    writeFileSafe(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
     res = { ok: true, output: `mode ${mode}: ${MODE_TEXT[mode]}` };
     entry = { type: "mode", mode };
   } else if (t === "stop") {
@@ -406,8 +421,8 @@ async function act(qaDir, body, plans) {
 const TYPES = { ".html": "text/html; charset=utf-8", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".svg": "image/svg+xml", ".json": "application/json", ".md": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".zip": "application/zip", ".csv": "text/csv", ".pdf": "application/pdf" };
 
 const CSP_NONE = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-/** report.html is QAGaze's own page (its content escaped): its inline script and style, its screenshots, no requests. */
-const CSP_REPORT = `${CSP_NONE}; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'`;
+/** report.html is QAGaze's own page (its content escaped): its one inline script, by hash, so nothing the tested app put in it runs. */
+const CSP_REPORT = `${CSP_NONE}; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'sha256-${createHash("sha256").update(REPORT_SCRIPT).digest("base64")}'`;
 /** Anything else in a run dir may come from the tested app: shown, never run. */
 const CSP_FILE = `sandbox; ${CSP_NONE}; img-src data:; style-src 'unsafe-inline'`;
 
@@ -530,6 +545,29 @@ async function runningDashboard(qaDir, statePath) {
   }
 }
 
+/**
+ * What a running dashboard checks every few seconds: dashboard.json is the only way `--stop` and the next `qagaze dashboard`
+ * find it. Gone (someone deleted reports/): write it again. It names another dashboard that runs (two started at once),
+ * or the repo has had no qa.config.json for a minute (a branch without qagaze/): end. Returns the check.
+ */
+export function stayFindable(qaDir, statePath, save, end) {
+  let without = null; // since when there is no qa.config.json
+  return async (now = Date.now()) => {
+    if (!existsSync(path.join(qaDir, "qa.config.json"))) {
+      without ??= now;
+      if (now - without >= 60_000) end("this checkout has no qagaze/ any more");
+      return;
+    }
+    without = null;
+    if (readJson(statePath)?.pid === process.pid) return;
+    const other = await runningDashboard(qaDir, statePath);
+    if (other) return end(`another dashboard of this repo runs: ${other.url}`);
+    try {
+      save();
+    } catch {} // tried again next time
+  };
+}
+
 export async function cmdDashboard(argv) {
   const args = parseArgs(argv, { port: "string", stop: "bool", help: "bool" });
   if (args.help) return console.log(DASHBOARD_HELP), 0;
@@ -551,10 +589,18 @@ export async function cmdDashboard(argv) {
   const dash = createDashboard(qaDir, { port });
   const actual = await listen(dash.server, port);
   const url = `http://127.0.0.1:${actual}/?t=${dash.token}`;
-  // The link in here is the key: readable by this user only.
-  reportsDir(qaDir);
-  rmSync(statePath, { force: true });
-  writeFileSync(statePath, JSON.stringify({ pid: process.pid, port: actual, url, startedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
+  const text = JSON.stringify({ pid: process.pid, port: actual, url, startedAt: new Date().toISOString() }, null, 2);
+  const save = () => {
+    reportsDir(qaDir);
+    rmSync(statePath, { force: true });
+    writeFileSync(statePath, text, { mode: 0o600 }); // the link in it is the key: readable by this user only
+  };
+  try {
+    save();
+  } catch (e) {
+    dash.server.close(); // else it would run on without anyone knowing its link
+    throw e;
+  }
   const cleanup = () => {
     try {
       if (readJson(statePath)?.pid === process.pid) rmSync(statePath, { force: true });
@@ -564,6 +610,7 @@ export async function cmdDashboard(argv) {
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
   process.on("SIGHUP", cleanup); // its terminal closed
+  setInterval(stayFindable(qaDir, statePath, save, (why) => (console.log(`dashboard ended: ${why}`), cleanup())), 2000);
   console.log(`QAGaze dashboard: ${url}`);
   console.log(c.dim("open the link (its key lets anyone on this machine who has it steer QA: don't share it) · Ctrl-C or `qagaze dashboard --stop` ends it"));
   return new Promise(() => {}); // runs until stopped

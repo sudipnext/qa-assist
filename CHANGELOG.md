@@ -1,60 +1,159 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-25)
 
-### QA like a QA engineer
+QAGaze now works more like a QA engineer: it plans by risk, asks once how much it may change in your app, and
+writes findings a developer can act on, which you can follow and steer on a local page. Its results are
+stricter too: a failed check always fails the run, and a bug closes only when there's proof that it's gone.
 
-- **`PRACTICES.md`**, a QA handbook the agent follows (managed, refreshed by `qagaze update`): test by
-  risk, the kinds of QA pass, what to cover in a feature beyond the happy path (inputs and edges, wrong
-  input, permissions, reload/back/double submit, persistence, empty states, failures, phone layout,
-  keyboard use), oracles, how to write a finding, severity examples, flaky vs real, a release checklist,
-  and what to do before the app runs. `knowledge/app.md` becomes the coverage map (the test plan).
-- **QA modes**: `qa.config.json` `mode` is `read-only`, `standard` (default) or `full`, the user's one
-  choice of how much QA may change. Flows declare `data: read | write | setup` (default `write`) and
-  `qagaze run` skips the flows the mode doesn't allow (`--mode` for one run). `full` is the only mode that
-  signs up test accounts or seeds/resets a local database, and warns on a URL that isn't local. The
-  playbook spells out the rules for accounts and databases.
-- **Switch flows off**: `qagaze flows --disable <ids> [--reason "…"]` / `--enable <ids>` (`disabled` in
-  `qa.config.json`). QA runs skip them and the plan, summary and report say so.
-- **`qagaze plan`**: what a run would test and skip, in which mode, what each flow does to data, what it
-  needs from you (.env.qa names, a mode, a running app) and the coverage map's gaps. The agent shows it
-  before the first run and whenever the mode, URL or flow set changes.
-- **No app to test**: `--url <base>` on `doctor`, `plan`, `crawl` and `run` tests a copy the user runs
-  (their localhost, a preview, staging) without editing the config; QAGaze then starts nothing. The
-  playbook's new section F: check whether the app can run here, and if not, ask once for a URL and
-  meanwhile write the test plan, draft flows and review the branch for risk.
-- **In-depth reports**: findings may carry `impact`, `repro`, `expected`, `actual`, `cause`, `fix` and
-  `confidence`; `qagaze report` warns when a blocker or major lacks impact, expected or actual. The
-  report groups findings into "Fix before release" and "Polish and questions", folds the analysis with
-  every screenshot under each finding, marks low-confidence findings "Needs a look", and shows a
-  `checklist` ("What was checked": pass, issue, fail, not tested).
-- **False positives**: `qagaze decide --kind false-positive` records that a finding was wrong; it's
-  suppressed in later runs like `intended`, and the agent writes down what it misread. Each finding in
-  the report shows how to mark it. `qagaze decisions --remove <id>` takes a decision back and reopens the
-  bug it closed.
-- **`qagaze triage`** sets a bug's priority (`p0`-`p3`) or replaces the agent's severity, with a note. It's
-  kept in the ledger file, survives later runs, sorts the report and `qagaze bugs`, and `qagaze report`
-  accepts a verdict that follows the person's severity instead of the agent's.
-- **`qagaze dashboard`**, a local page to follow QA and steer it: the plan and mode, a live run with each
-  screenshot as it's taken, findings with their evidence, and buttons for all of the above, plus messages to
-  the agent. It listens on 127.0.0.1 only and needs the key in the link it prints; each action runs the CLI's
-  own command. **`qagaze inbox`** tells the agent what the user did or asked there.
+### Coming from 0.6.0
 
-### Crawl
+1. **On each machine:** `qagaze upgrade`, then `qagaze install-skill`, then restart your agent. The second
+   command is needed this once, because the 0.6.0 `upgrade` leaves the old agent skill in place. With npx,
+   run only `npx -y github:sudipnext/qagaze install-skill`.
+2. **In each repo:** `qagaze update`, and commit what it changed. Until then, flows run on the old
+   `lib/qa.mjs`, and `qagaze run` warns about it. Every other clone of the repo needs `qagaze update` once as
+   well; `qagaze doctor` says so.
+3. **Upgrade as a team**, so that everyone's runs count by the same rules.
+4. **Still have a `~/.qa-assist` folder?** `qagaze` may run from it (`readlink ~/.local/bin/qagaze` tells).
+   Run `install.sh` again to get `~/.qagaze`, and only then delete the old one.
 
-- `qagaze crawl` waits for pages that still look unfinished (an empty main area, a spinner or skeleton,
-  "Loading…", a DOM that keeps changing), up to `crawl.settleMs` (default 5000, `0` = don't wait), so a
-  slow page's LCP, late layout shifts and late content are caught. Pages that are ready aren't slowed down.
-  One that never finishes is marked `unsettled` in the report.
+### What behaves differently
+
+- **Runs that used to pass can fail.** A failed soft check now fails its flow, the run and the exit code.
+- **Bugs stay open longer.** A bug a scripted check found closes when its own step passes again. Any other bug
+  closes only when the agent looked where it was seen and lists it as fixed. Before, it was enough that a flow
+  passed and the bug wasn't mentioned. (A bug from a 0.6.0 ledger always needs the agent until a 0.7.0 run has
+  seen it once: the old file doesn't say which check found it.)
+- **Bug ids and decisions stay.** Bugs are matched in a new way, but still found under their 0.6.0 id.
+- **`flowTimeout` needs a unit** (`90s`, `10m`, `1h`). A plain number is refused.
+- **Mistakes that used to be ignored are errors (exit 2):** extra arguments (`qagaze run login`), an empty
+  `--only` or `--tag`, wrong values in `qa.config.json`, two flows with one id.
+- **A script changed after its stamp is `edited`**, and QA runs skip it until it's stamped again. Scripts
+  stamped by 0.6.0 stay valid.
+- **One run at a time.** A second `run` or `crawl` in the same repo exits 2 and names the one that's going.
+- **The `qa-assist` command is gone** (see [Removed](#removed)).
+
+### Added
+
+- **QA modes.** `mode` in `qa.config.json` is `read-only`, `standard` (default) or `full`: your one choice of
+  how much QA may change. Flows say `data: read | write | setup`, and `run` skips what the mode doesn't allow.
+  A read-only run lists every request that may have changed data.
+- **`qagaze plan`** shows what a run would test and skip, what each flow does to data, what it needs from you
+  and what nothing covers yet.
+- **`qagaze dashboard`**, a local page to follow a run, read the findings, set priorities, switch flows off,
+  approve the plan and message the agent. The agent reads it all with **`qagaze inbox`**.
+- **`--url <base>`** on `doctor`, `plan`, `crawl` and `run` tests a copy that runs elsewhere, without editing
+  the config.
+- **In-depth findings:** impact, steps, expected and actual, likely cause and fix. The report groups them into
+  "Fix before release" and "Polish and questions", and keeps failed checks that contradict a decision apart. It
+  marks unsure ones "Needs a look" and lists what was checked.
+- **`qagaze triage`** sets a bug's priority (`p0`-`p3`) or replaces the agent's severity, for every later run.
+- **False positives and undo.** `qagaze decide --kind false-positive` records that a finding was wrong.
+  `qagaze decisions --remove <id>` takes a decision back and gives the bug the status it had.
+- **`qagaze report --draft`** writes a `judgments.json` with every step that ran, to fill in. `qagaze report`
+  takes a run id.
+- **`qagaze flows --disable <ids>`** and `--enable` switch flows off and on for QA runs.
+- **More from the crawl.** Links to files are checked too: a dead PDF is a broken link. A slow page gets up to
+  `crawl.settleMs` (default 5000) to finish loading. `--start` can be repeated, for pages no link leads to.
+  `crawl.timeout` limits the whole crawl. Notes name sign-in redirects and collapsed menus. Every page over the
+  budget for loading time or layout shift (LCP, CLS) is named.
+- **Script options.** `expectStatus` is for an error answer a step causes on purpose, `screenshot: "screens"`
+  for a tall page. Dialogs (alert, confirm, prompt) are recorded with the step.
+- `app.healthPath` can be a list, for an app with a separate API. `doctor`, `plan` and `run` warn when it
+  answers 404.
+- `qagaze recall crawl`, recall by the pages a flow visited, and `{ts,tsx}` patterns in `files:`.
+- `qagaze knowledge --check` also lists flows without `routes:` and open bugs whose flows no longer exist.
+- `doctor`, `flows`, `plan` and `stamp` name the line of a syntax error in a script. `doctor` also finds a start
+  command that doesn't exist and a port that something else uses.
+- A key in `qa.config.json` that QAGaze doesn't know gets a warning, with the one you probably meant.
+- **`PRACTICES.md`**, the QA handbook the agent follows: testing by risk, what to cover beyond the happy path,
+  how to write a finding and rate it, and what to do before the app runs.
+
+### Changed
+
+- `summary.md` compares a run with the last similar one (same kind, `--env`, URL and crawl settings), flow by
+  flow, not with whatever ran before it. "Last" goes by when a run started, also for runs from other time zones.
+- The same title in the same flow is the same bug, also when its step or category changed.
+- A crawl takes one screenshot per screen of a tall page (at most 6). Its default exclude also covers
+  `log_out`, `sign_out` and `destroy`, and it fails when no page could be crawled.
+- Pages that answer 200 but show the app's "not found" page are listed as probably broken.
+- Pages that scroll in an inner area, as many dashboards do, are shown in full by the crawl and by
+  `screenshot: "full"`.
+- Accessibility counts the **rules** broken, not every element. In `fail` mode, a step that couldn't be checked
+  fails the run. The report's tile reads "Flows passed", with the steps that failed.
+- Screenshots wait up to 2 s for scrolling and animations to finish. "Show password" boxes are no longer
+  blacked out.
+- What `maskSelectors` and `data-qa-mask` black out in a screenshot is `[MASKED]` in the recorded text too. A
+  failed flow's trace still shows it; with `browser.trace: "off"` no trace is kept.
+- When the app was already up although `app.start` is set, the run, the summary and the report warn that it may
+  be another build.
+- `qagaze upgrade` also refreshes the installed agent skill.
+- `qagaze recall --changed` compares with the remote's default branch, else `main` or `master`.
 
 ### Fixed
 
-- A run in which every flow was skipped looked like a pass. The run, `summary.md` and `report.html` now say
-  that nothing was tested, and `qagaze report` refuses a pass for it.
-- Reporting an older run again could reopen a bug fixed since, count it twice or mark a regressed bug fixed.
-  Bugs a later run has touched are now left alone.
-- `qagaze doctor --url` no longer fails on flows with `restart: before` (they're skipped for that run), and
-  a broken `qa.config.json` is a clear usage error (exit 2) in every command.
+- **A failed soft check passed the run** (`step(…, { soft: true })` and `expect.soft`). It now counts, also when
+  the flow ends with `skip()`, and `qagaze report` refuses a pass whenever a step failed.
+- **Secrets could stay in a run's files.** Redaction now also covers secrets from the shell and CI, values that
+  are escaped, URL-encoded or in base64, file names, Playwright traces, private keys, Basic headers and more kinds
+  of tokens (Stripe, Google, GitHub). `report`, `decide` and `triage` replace them in what the agent or you write,
+  so they don't reach the committed bug ledger. `--env` refuses more names that sound like a secret.
+- **`.env.qa` and `reports/` could be committed** from a branch that doesn't have `qagaze/` yet. Git now ignores
+  them on every branch of the clone.
+- **The app could stay running.** QAGaze now stops what it started however the run ends: Ctrl-C, SIGTERM, a
+  closed terminal, a crash or a failed start. After a `kill -9`, the next run does it.
+- **Bugs were closed without proof**, by a run with another `--env`, on another site, or that never got to the
+  step. Such a run closes nothing now. A crawl doesn't close a flow's bug, nor a flow run a crawl's, and the
+  report says when only another `--env` or site keeps a bug open.
+- **An app under a path works.** With a base URL like `https://host/app`, health checks and the crawl stay
+  under `/app`.
+- **A run in which every flow was skipped looked like a pass.** It now says `NOTHING TESTED`, and can't be
+  reported as one.
+- A missing `await` before `step()`, a step that never ended, a page that stopped responding and an error in a
+  script's own timer or event handler are reported as failures with their reason, instead of a wrong result or a
+  run that hangs.
+- An app that fails to start is reported at once with its exit code and last output. An app that doesn't come
+  back after `restart: before` ends the run with exit 3.
+- `qagaze crawl` finds links inside SVGs, follows a redirect to the app's own other address (`www.`, https),
+  keeps other sites out of the evidence, and doesn't call a page broken because one image or tracker is slow.
+- Text inside web components (shadow DOM) is recorded with a step. The crawl no longer waits for such a page as if
+  it were empty, and spots its "not found" pages.
+- A crawl no longer calls a broken page fixed when it didn't visit it, and one that runs out of time still lists
+  what it found and the pages it didn't get to.
+- Failed requests are counted once, not also as a console error. Downloads and requests cancelled by leaving a
+  page don't count. `ignoreRequests` also covers the console error an ignored request causes.
+- Errors that arrive between two steps are no longer lost: they count in the next step.
+- A flow is skipped, not failed, when a name in its `requires` has no value, whether it would come from
+  `.env.qa`, the shell or `--env`.
+- Reporting an older run again no longer changes bugs that a later run has touched. The same bug in two places
+  (a flow and the crawl, two failing checks) isn't filed under a wrong or changing id.
+- **`lib/qa.mjs` stayed out of git** in repos whose `.gitignore` lists `lib/`, as the usual Python one does, and
+  every flow failed for the rest of the team. `init` now writes a `qagaze/.gitignore` that keeps it in, and
+  `doctor` says what to add to an older one.
+- `qagaze update` no longer takes back a `qagaze/` that a teammate's newer version wrote. It says to run
+  `qagaze upgrade` first.
+- A page that is still empty when a step ends gets up to 2 s to show something, so a screenshot is no longer blank
+  because a single-page app was still starting.
+- Ctrl-C no longer shows the remaining steps as failures, and `qagaze report` says when the latest run was
+  interrupted.
+- `qagaze stop --all` also works while the app is starting.
+- Two commands that change `knowledge/` at the same time, such as the agent's and the dashboard's, no longer
+  overwrite each other.
+- A file that can't be written (no permission, a full disk) is one line with a hint, not a stack trace.
+- `report.html` is readable on a phone.
+- Starting the app no longer opens a tab in your browser: it's started with `BROWSER=none`.
+
+### Removed
+
+- **The `qa-assist` command**, the old name's alias, and everything else kept for versions before 0.6: moving a
+  `qa-assist/` folder, the `QA_ASSIST_*` variables, the old script headers and report markers, `legacy-k6`
+  scripts and `NOTES.md`.
+- If a repo still has `qa-assist/`, rename the folder to `qagaze/`, set `cli` in `qa.config.json` to `qagaze`,
+  change `qa-assist/` to `qagaze/` in the QA line of your own `AGENTS.md` or `CLAUDE.md`, run `qagaze update` and
+  tell your agent "build scripts".
+- Left over from the old name, to delete by hand: `~/.local/bin/qa-assist` and the `qa-assist` folder in your
+  agents' `skills/`.
 
 ## 0.6.0
 

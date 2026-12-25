@@ -1,35 +1,107 @@
-// Redact secret values (from .env.qa) and well-known token shapes from every text file in a run dir.
-// Screenshots can't be scrubbed afterwards; the runtime masks secret fields before taking them.
+// Redact secret values (from .env.qa and the shell) and well-known token shapes from everything a run writes.
+// The runner redacts each event as it arrives (scrubValue) and builds its files from those; scrubDir does the
+// files others wrote (the app's logs, downloads). Screenshots can't be scrubbed afterwards; the runtime masks
+// secret fields before taking them.
+import { isUtf8 } from "node:buffer";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 
 const TEXT_EXT = new Set([".json", ".jsonl", ".log", ".md", ".txt", ".html", ".csv", ".xml", ".yaml", ".yml"]);
+/** An ordinary word or a number (admin, pass, 2026): it also turns up inside other words, paths, ids and dates. */
+export const PLAIN_WORD = /^(?:[A-Za-z]{1,11}|\d{1,8})$/;
 const PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g, // OpenAI / Anthropic style keys
+  /\bsk-(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}\b/g, // OpenAI / Anthropic style keys (a digit: not a CSS class like sk-folding-cube)
   /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g, // GitHub tokens
+  /\bgithub_pat_[A-Za-z0-9_]{30,}\b/g,
+  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/g, // Stripe (pk_ keys are public)
+  /\bAIza[A-Za-z0-9_-]{35}/g, // Google
   /\bxox[abpr]-[A-Za-z0-9-]{10,}\b/g, // Slack
   /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
   /(Bearer\s+)[A-Za-z0-9._~+/-]{16,}=*/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----[^]*?-----END [A-Z ]*PRIVATE KEY[A-Z ]*-----/g,
 ];
+/** Is this the user:password of a Basic header? "Basic information" isn't. */
+const isLogin = (base64) => {
+  const login = Buffer.from(base64, "base64");
+  return isUtf8(login) && /^[^\0-\x1f\x7f]*:[^\0-\x1f\x7f]*$/.test(login.toString());
+};
 
+/** The files in a folder that may hold text. Never through a link: what it points to may not be the run's. */
 function* walk(dir) {
-  for (const name of readdirSync(dir)) {
-    const p = path.join(dir, name);
-    const st = statSync(p);
-    if (st.isDirectory()) yield* walk(p);
-    else if (TEXT_EXT.has(path.extname(name).toLowerCase()) && st.size < 50 * 1024 * 1024) yield p;
+  for (const f of readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, f.name);
+    if (f.isDirectory()) yield* walk(p);
+    else if (f.isFile() && !IMAGE_EXT.test(f.name) && statSync(p).size < 200 * 1024 * 1024) yield p;
   }
 }
+/** A file's text, or null when it has none. A download can be called anything (creds.env, dump.sql): then its content decides. */
+function textOf(file) {
+  const data = readFileSync(file);
+  return TEXT_EXT.has(path.extname(file).toLowerCase()) || (!data.includes(0) && isUtf8(data)) ? data.toString("utf8") : null;
+}
 
-/** Redact secret values and token shapes in one string. Returns { text, redactions }. */
+const jsonEscaped = (s) => JSON.stringify(s).slice(1, -1);
+const htmlEscaped = (s) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+const unicodeEscaped = (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+/** What base64 makes of it, wherever it starts in the encoded text (3 ways), without the characters its neighbours change. */
+const base64 = (s) => [0, 1, 2].map((n) => Buffer.from("-".repeat(n) + s).toString("base64").slice(Math.ceil((n * 4) / 3), Math.floor(((n + Buffer.byteLength(s)) * 4) / 3)));
+/** A secret of several lines, a private key with \n for them in .env.qa: also with real line breaks, and line by line as in a log. */
+const withLines = (s) => {
+  const lines = s.split(/\\n|\r?\n/);
+  return lines.length > 1 ? [s, lines.join("\n"), ...lines.filter((l) => l.length >= 16 && !l.startsWith("-----"))] : [s];
+};
+const FORMS = new WeakMap(); // a run's list of secrets → its forms, worked out once
+
+/** Every form the secrets take in a run's files: as they are, JSON-escaped (once or twice), URL-encoded, HTML-escaped, in base64. */
+export function secretForms(secrets) {
+  if (FORMS.has(secrets)) return FORMS.get(secrets);
+  const out = new Set();
+  for (const s of secrets.filter(Boolean).flatMap(withLines)) {
+    const js = jsonEscaped(s);
+    const unicode = [
+      js.replace(/[&<>]/g, unicodeEscaped), // Go, Next.js
+      js.replace(/[^\0-\x7f]/g, unicodeEscaped), // Python, PHP
+    ];
+    const url = [
+      encodeURIComponent(s),
+      new URLSearchParams({ x: s }).toString().slice(2), // form posts
+      s.replace(/[\s"<>#]/g, encodeURIComponent), // what the browser itself encodes in a query
+    ];
+    const forms = [
+      s,
+      js,
+      jsonEscaped(js),
+      js.replace(/\//g, "\\/"), // PHP
+      ...unicode,
+      ...unicode.map((u) => u.replace(/\\u[0-9a-f]{4}/g, (x) => `\\u${x.slice(2).toUpperCase()}`)),
+      ...url,
+      ...url.map((u) => u.replace(/%[0-9A-F]{2}/g, (x) => x.toLowerCase())), // .NET
+      // A short one or a word would also turn up in the base64 of a picture.
+      ...(s.length < 8 || PLAIN_WORD.test(s) ? [] : base64(s).flatMap((b) => [b, b.replace(/\+/g, "-").replace(/\//g, "_")])),
+    ];
+    for (const f of forms) out.add(f).add(htmlEscaped(f));
+  }
+  const list = [...out].sort((a, b) => b.length - a.length);
+  FORMS.set(secrets, list);
+  FORMS.set(list, list);
+  return list;
+}
+
+// A plain word counts only on its own: with the password "admin", /admin/users and admin-login stay. An escape before
+// it (%22, \n, \u0022) isn't part of the word, but %2F, %2D and %2E are a / - and . like any other.
+const ALONE_BEFORE = "(?:(?<![\\w./-])|(?<=%(?!2[DEF])[0-9A-F]{2}|%(?!2[def])[0-9a-f]{2}|\\\\[nrtbf]|\\\\u[0-9a-fA-F]{4}))";
+const ALONE_AFTER = "(?![\\w/-]|\\.\\w|%2[DdFf])";
+
+/** Redact secret values (in any form) and token shapes in one string. Returns { text, redactions }. */
 export function scrubText(input, secrets = []) {
-  let text = String(input);
   let redactions = 0;
-  for (const s of secrets) {
-    if (!s || !text.includes(s)) continue;
-    const parts = text.split(s);
+  let text = String(input).replace(/\b(Basic\s+)([A-Za-z0-9+/]{4,}={0,2})/gi, (m, scheme, login) => (isLogin(login) ? (redactions++, `${scheme}[REDACTED]`) : m));
+  for (const s of secretForms(secrets)) {
+    if (!text.includes(s)) continue;
+    const parts = text.split(PLAIN_WORD.test(s) ? new RegExp(`${ALONE_BEFORE}${s}${ALONE_AFTER}`) : s);
     redactions += parts.length - 1;
     text = parts.join("[REDACTED]");
   }
@@ -40,6 +112,61 @@ export function scrubText(input, secrets = []) {
     });
   }
   return { text, redactions };
+}
+
+/** JSON text: redact inside its strings only, so a number that equals a PIN can't break it. */
+function scrubJson(text, secrets) {
+  const whole = scrubText(text, secrets);
+  if (!whole.redactions) return whole;
+  const out = [];
+  let redactions = 0;
+  let from = 0;
+  for (let start = text.indexOf('"'); start !== -1; start = text.indexOf('"', from)) {
+    let end = start + 1;
+    while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+    const r = scrubText(text.slice(start, end + 1), secrets);
+    redactions += r.redactions;
+    out.push(text.slice(from, start), r.text);
+    from = end + 1;
+  }
+  return { text: out.join("") + text.slice(from), redactions };
+}
+
+/** JSON, or one JSON value per line. */
+function isJson(text) {
+  const parses = (s) => {
+    try {
+      return JSON.parse(s), true;
+    } catch {
+      return false;
+    }
+  };
+  return parses(text) || text.split("\n").every((l) => !l.trim() || parses(l));
+}
+
+// The run's own identifiers and paths, which QAGaze reads back: never a place for a secret, and useless once rewritten.
+const OWN = new Set([
+  ...["type", "status", "id", "flow", "kind", "mode", "state", "scriptState", "impact", "where", "before"],
+  ...["script", "spec", "file", "log", "path", "screenshot", "errorScreenshot", "trace", "traceZip"],
+  ...["previousRun", "startedAt", "finishedAt", "only", "tag", "tags", "notBuilt", "skippedByMode", "disabled", "changedDuringRun"],
+]);
+/** Without terminal codes and other control characters: printed with a page's text, they could erase a line or forge one. */
+const plainText = (s) => stripVTControlCharacters(s).replace(/[\0-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+/** Redact the strings inside a parsed value (an event, a result), except the run's own identifiers. */
+export function scrubValue(v, secrets, key = "") {
+  if (typeof v === "string") return OWN.has(key) ? v : dropCutSecret(scrubText(plainText(v), secrets).text, secrets);
+  if (Array.isArray(v)) return v.map((x) => scrubValue(x, secrets, key));
+  // `data` (note()) and `env` (--env) hold the user's own names, so a key there says nothing, and may be a secret itself.
+  const theirs = key === "data" || key === "env";
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [theirs ? scrubText(k, secrets).text : k, scrubValue(x, secrets, theirs ? key : k)]));
+  return v;
+}
+
+/** The runtime cuts long evidence (300 characters and up): drop the start of a secret left at the very end. */
+function dropCutSecret(text, secrets) {
+  if (text.length < 300) return text;
+  for (const s of secretForms(secrets)) for (let n = s.length - 1; n >= 8; n--) if (text.endsWith(s.slice(0, n))) return `${text.slice(0, -n)}[REDACTED]`;
+  return text;
 }
 
 // ---------------------------------------------------------------- zip (Playwright traces)
@@ -65,19 +192,6 @@ function crc32(buf) {
   return (c ^ -1) >>> 0;
 }
 
-/** The forms a secret takes inside a trace: as typed, JSON-escaped, URL-encoded (form posts). */
-function secretForms(secrets) {
-  const out = new Set();
-  for (const s of secrets) {
-    if (!s) continue;
-    out.add(s);
-    out.add(JSON.stringify(s).slice(1, -1));
-    out.add(encodeURIComponent(s));
-    out.add(new URLSearchParams({ x: s }).toString().slice(2));
-  }
-  return [...out].filter(Boolean).sort((a, b) => b.length - a.length);
-}
-
 function replaceAll(buf, needle, repl) {
   let count = 0;
   const parts = [];
@@ -100,7 +214,7 @@ function scrubEntry(name, data, forms) {
     text = utf8.decode(data);
   } catch {}
   if (text !== null) {
-    const out = scrubText(text, forms);
+    const out = (/\.(trace|network|json|stacks)$/i.test(name) && isJson(text) ? scrubJson : scrubText)(text, forms);
     return { data: out.redactions ? Buffer.from(out.text) : data, redactions: out.redactions };
   }
   // Binary resource (a response body): exact byte matches only.
@@ -211,19 +325,21 @@ export function scrubZip(file, secrets = []) {
   return { redactions };
 }
 
-/** Returns { files, redactions }. */
+// Built from redacted values (scrubValue). A text replace here could only break an id, a path or the page's own code.
+const CLEAN = /^(results\.json|live\.(jsonl|md)|(summary|review)\.md|report\.html)$/;
+/** Redact the text files of a run dir. Returns how many redactions it holds now, and in how many files. */
 export function scrubDir(dir, secrets) {
   let files = 0;
   let redactions = 0;
   for (const file of walk(dir)) {
-    const before = readFileSync(file, "utf8");
-    const out = scrubText(before, secrets);
-    const text = out.text;
-    redactions += out.redactions;
-    if (text !== before) {
-      writeFileSync(file, text);
-      files++;
-    }
+    const before = textOf(file);
+    if (before === null) continue;
+    const scrub = /\.jsonl?$/i.test(file) && isJson(before) ? scrubJson : scrubText;
+    const text = CLEAN.test(path.relative(dir, file)) ? before : scrub(before, secrets).text;
+    if (text !== before) writeFileSync(file, text);
+    const n = text.split("[REDACTED]").length - 1;
+    redactions += n;
+    if (n) files++;
   }
   return { files, redactions };
 }

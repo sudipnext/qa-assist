@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { buildRunOutputs, flowA11y } from "../src/collect.mjs";
 import { checksEnv, playwrightChromium } from "../src/run.mjs";
 import { findBrowser, loadChecks, loadConfig, UsageError } from "../src/util.mjs";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, "..");
@@ -20,7 +21,9 @@ const HARNESS = path.join(ROOT, "src", "harness.mjs");
 const SERVER = path.join(here, "fixtures", "app", "server.mjs");
 const CLI = path.join(ROOT, "bin", "qagaze.mjs");
 const BUGS = "unlabelled-input,missing-alt";
-const ready = (await playwrightChromium()) || findBrowser({});
+const bundled = await playwrightChromium();
+const QA_BROWSER_PATH = bundled ? "" : (findBrowser({}) ?? ""); // the harness takes the browser from the runner
+const ready = bundled || QA_BROWSER_PATH;
 const noBrowser = !ready && "no Chromium installed";
 
 const freePort = () =>
@@ -69,7 +72,7 @@ function runScript(name, base, env = {}) {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 120_000,
-    env: { ...process.env, QA_RUN_DIR: runDir, QA_FLOW_ID: name, QA_BASE_URL: base, QA_HEADED: "", QA_A11Y: "", QA_A11Y_IMPACT: "", QA_TRACE: "", ...env },
+    env: { ...process.env, QA_RUN_DIR: runDir, QA_FLOW_ID: name, QA_BASE_URL: base, QA_HEADED: "", QA_BROWSER_PATH, QA_A11Y: "", QA_A11Y_IMPACT: "", QA_TRACE: "", ...env },
   });
   const events = r.stdout.split("\n").filter((l) => l.startsWith("QA_EVENT ")).map((l) => JSON.parse(l.slice(9)));
   return { code: r.status, stderr: r.stderr, runDir, steps: events.filter((e) => e.type === "step"), end: events.find((e) => e.type === "flow-end") };
@@ -127,7 +130,7 @@ test("gate: checks.a11y warn counts and lists, fail fails the gate, off counts n
   const warn = outputs("warn", sample());
   assert.equal(warn.out.gate.status, "passed");
   assert.equal(warn.out.gate.a11y, 2, "label + color-contrast in contact (one per rule per flow)");
-  assert.deepEqual(warn.out.gate.checks.a11y, { mode: "warn", count: 2, failed: false });
+  assert.deepEqual(warn.out.gate.checks.a11y, { mode: "warn", count: 2, rules: 2, failed: false });
   const contact = warn.out.flows[0];
   assert.deepEqual(contact.a11y.map((x) => [x.id, x.step, x.steps, x.nodes, x.targets]), [
     ["label", 1, [1, 3], 2, ['input[name="phone"]', "#fax"]],
@@ -136,23 +139,23 @@ test("gate: checks.a11y warn counts and lists, fail fails the gate, off counts n
   assert.deepEqual(warn.out.flows[1].a11y, []);
   assert.deepEqual(contact.steps[1].a11y, []);
   assert.deepEqual(warn.out.a11y.map((x) => [x.id, x.count, x.where]), [["label", 2, ["contact#1"]], ["color-contrast", 1, ["contact#3"]]]);
-  assert.match(warn.read("summary.md"), /Gate: PASSED\*\*: 2 passed, 0 failed, 0 skipped · 2 a11y violations \(warn\)/);
+  assert.match(warn.read("summary.md"), /Gate: PASSED\*\*: 2 passed, 0 failed, 0 skipped · 2 accessibility rules broken \(warn\)/);
   assert.match(warn.read("summary.md"), /## Accessibility \(warn: listed, the gate ignores them; impact serious and up\)/);
-  assert.match(warn.read("summary.md"), /- contact: 2 violations: label \(critical, step 1\), color-contrast \(serious, step 3\)/);
+  assert.match(warn.read("summary.md"), /- contact: 2 rules broken: label \(critical, step 1\), color-contrast \(serious, step 3\)/);
   assert.match(warn.read("summary.md"), /- home: none/);
   const review = warn.read("review.md");
   assert.match(review, /### contact #1 1\. step: passed[\s\S]*- accessibility \(1, new in this step; judge them, category `accessibility`\):\n {2}- label \(critical, 1 element\): label help · `input\[name="phone"\]` · https:\/\/dequeuniversity/);
   assert.match(review, /They don't fail the gate\./);
   const html = warn.read("report.html");
-  assert.match(html, /Accessibility \(warn\): 2 violations/);
-  assert.match(html, /<a href="https:\/\/dequeuniversity\.com\/rules\/axe\/4\.14\/label">label<\/a>/);
+  assert.match(html, /Accessibility \(warn\): 2 rules broken/);
+  assert.match(html, /<a href="https:\/\/dequeuniversity\.com\/rules\/axe\/4\.14\/label" rel="noopener noreferrer">label<\/a>/);
   assert.match(html, /Accessibility: no violations at impact serious and up/);
 
   const fail = outputs("fail", sample());
   assert.equal(fail.out.gate.status, "failed");
   assert.equal(fail.out.gate.failed, 0, "no flow failed: the a11y check failed the gate");
-  assert.deepEqual(fail.out.gate.checks.a11y, { mode: "fail", count: 2, failed: true });
-  assert.match(fail.read("summary.md"), /Gate: FAILED\*\*: .* · 2 a11y violations \(fail: fails the gate\)/);
+  assert.deepEqual(fail.out.gate.checks.a11y, { mode: "fail", count: 2, rules: 2, failed: true });
+  assert.match(fail.read("summary.md"), /Gate: FAILED\*\*: .* · 2 accessibility rules broken \(fail: fails the gate\)/);
   assert.match(fail.read("report.html"), /gate red · a11y/);
 
   // fail mode with nothing found: the gate stays green.
@@ -160,8 +163,20 @@ test("gate: checks.a11y warn counts and lists, fail fails the gate, off counts n
 
   const off = outputs("off", [flowResult("home", [step(1)])]);
   assert.equal(off.out.gate.status, "passed");
-  assert.deepEqual(off.out.gate.checks.a11y, { mode: "off", count: 0, failed: false });
+  assert.deepEqual(off.out.gate.checks.a11y, { mode: "off", count: 0, rules: 0, failed: false });
   assert.doesNotMatch(off.read("summary.md"), /a11y|Accessibility/);
+});
+
+test("gate: a step the check couldn't look at is counted, and fails the gate in fail mode", () => {
+  const flows = () => [flowResult("home", [step(1, []), { ...step(2, []), a11yError: "accessibility check failed: axe took over 15s" }])];
+  const fail = outputs("fail", flows());
+  assert.equal(fail.out.gate.status, "failed");
+  assert.deepEqual(fail.out.gate.checks.a11y, { mode: "fail", count: 0, rules: 0, unchecked: 1, failed: true });
+  assert.match(fail.read("summary.md"), / · 0 accessibility rules broken, 1 step not checked \(fail: fails the gate\)/);
+  assert.match(fail.read("summary.md"), /- home: none found; 1 of 2 steps not checked/);
+  assert.match(fail.read("review.md"), /0 accessibility rules broken, 1 step not checked/);
+  assert.match(fail.read("report.html"), /no violations at impact serious and up · <span class="t-warn">1 of 2 steps not checked<\/span>/);
+  assert.equal(outputs("warn", flows()).out.gate.status, "passed");
 });
 
 test("flowA11y: each rule once, first step, highest impact", () => {
@@ -225,7 +240,7 @@ export default flow("Broken", async ({ page }) => {
   config({ a11y: "fail", a11yImpact: "serious" }, "off");
   const run = qa("run");
   assert.equal(run.status, 1, run.stdout + run.stderr);
-  assert.match(run.stdout, /GATE FAILED .*· 2 a11y violations \(fail: fails the gate\)/);
+  assert.match(run.stdout, /GATE FAILED .*· 2 accessibility rules broken \(fail: fails the gate\)/);
   const { dir, r } = latest();
   const byId = Object.fromEntries(r.flows.map((f) => [f.id, f]));
   assert.deepEqual(r.run.checks, { a11y: "fail", a11yImpact: "serious" });
@@ -234,7 +249,7 @@ export default flow("Broken", async ({ page }) => {
   assert.deepEqual(byId.broken.a11y, [], "the home page is clean");
   assert.equal(byId.pages.status, "passed");
   assert.equal(byId.broken.status, "failed");
-  assert.deepEqual(r.gate.checks.a11y, { mode: "fail", count: 2, failed: true });
+  assert.deepEqual(r.gate.checks.a11y, { mode: "fail", count: 2, rules: 2, failed: true });
   assert.equal(byId.broken.traceZip, undefined, "trace off: results.json has no trace path");
   assert.ok(!existsSync(path.join(dir, "traces")), "trace off: no traces/ dir");
   assert.doesNotMatch(readFileSync(path.join(dir, "review.md"), "utf8"), /show-trace/);
@@ -249,5 +264,5 @@ export default flow("Broken", async ({ page }) => {
   assert.equal(w.r.flows.find((f) => f.id === "broken").traceZip, "traces/broken.zip", "on-failure keeps the trace");
   const only = qa("run", "--only", "pages");
   assert.equal(only.status, 0, only.stdout + only.stderr);
-  assert.match(only.stdout, /GATE PASSED .*· 2 a11y violations \(warn\)/);
+  assert.match(only.stdout, /GATE PASSED .*· 2 accessibility rules broken \(warn\)/);
 });

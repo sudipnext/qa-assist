@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { playwrightChromium } from "../src/run.mjs";
 import { readZip } from "../src/scrub.mjs";
 import { findBrowser } from "../src/util.mjs";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qagaze.mjs");
@@ -80,8 +81,8 @@ test("init → run → judge → report", { skip: !ready && "no Chromium install
   assert.ok(traceText.includes("[REDACTED]"), "the trace was scrubbed");
   assert.ok(!traceText.includes("correct-horse-battery"), "password leaked into the trace");
   // Live watch: one stdout line per finished step, events in live.jsonl, cheap JPEG step screenshots.
-  assert.match(run.stdout, /✓ 01 1\. Sign in \d+\.\ds/);
-  assert.match(run.stdout, /✗ 02 2\. Open settings \d+\.\ds {2}expect\(locator\)\.toBeVisible\(\) failed/);
+  assert.match(run.stdout, /✓ 1\. Sign in \d+\.\ds/);
+  assert.match(run.stdout, /✗ 2\. Open settings \d+\.\ds {2}expect\(locator\)\.toBeVisible\(\) failed/);
   const live = readFileSync(path.join(runDir, "live.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   for (const t of ["run-start", "flow-run", "flow-start", "step-start", "step-end", "flow-end", "flow-result", "run-end"]) assert.ok(live.some((e) => e.type === t), t);
   assert.ok(!JSON.stringify(live).includes("Cookie"), "artifact cookies leaked into live.jsonl");
@@ -147,7 +148,7 @@ export default flow("Reuse switch", async ({ page }) => {
   assert.equal(qa("stamp", "reuse").status, 0);
   const reuse = qa("run", "--only", "reuse", "--env", "QA_REUSE_ITEM=abc", "--env", "ITEM_SIZE=3");
   assert.equal(reuse.status, 0, reuse.stdout + reuse.stderr);
-  assert.match(reuse.stdout, /– 01 1\. make the costly item 0\.0s {2}skipped: reusing item abc/);
+  assert.match(reuse.stdout, /– 1\. make the costly item 0\.0s {2}skipped: reusing item abc/);
   const reuseDir = path.join(repo, "qagaze", "reports", readlinkSync(path.join(repo, "qagaze", "reports", "latest")));
   const rr = JSON.parse(readFileSync(path.join(reuseDir, "results.json"), "utf8"));
   assert.equal(rr.flows[0].status, "passed");

@@ -7,7 +7,7 @@ while [ -L "$self" ]; do
   case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
 done
 cli="$(cd "$(dirname "$self")" && pwd)/qagaze.mjs"
-export QA_ASSIST_CLI="${QA_ASSIST_CLI:-qagaze}"
+export QAGAZE_CLI="${QAGAZE_CLI:-qagaze}"
 
 node_ok() { [ -n "$1" ] && [ -x "$1" ] && [ "$("$1" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -ge 20 ]; }
 

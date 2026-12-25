@@ -1,2 +1,5 @@
 .env.qa
 reports/
+# Shared with the team, whatever the repo's own .gitignore says about names like these
+!lib/
+!.env.qa.example

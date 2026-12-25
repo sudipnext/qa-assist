@@ -12,8 +12,7 @@
 - Said "Q-A gaze": the letters Q and A, then *gaze*.
 - `qagaze`, all lowercase, only where a machine reads it: the command, the npm package name, the repo
   folder (`qagaze/`), the GitHub repo (`sudipnext/qagaze`), file names.
-- Never "Qagaze", "QaGaze", "QA-Gaze" or "QAgaze". The old name, qa-assist, appears only in migration
-  notes.
+- Never "Qagaze", "QaGaze", "QA-Gaze" or "QAgaze".
 
 Tagline: **Nothing ships unseen.** (sentence case, with the full stop). One-line pitch: *QA for teams
 without a QA team.*

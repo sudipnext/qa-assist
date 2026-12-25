@@ -3,11 +3,12 @@ id: example
 title: What this flow proves, in one line
 tags: [smoke]
 requires: []
-data: write          # what it does to data: read (only looks) · write (creates/changes its own test data,
-                     # then cleans up) · setup (signs up accounts, seeds or resets data). The QA mode
+data: write          # what it does to data on the server: read (only looks, or changes only the browser's own
+                     # state) · write (creates or changes its own test data, then cleans up; also data that
+                     # can't be deleted) · setup (signs up accounts, seeds or resets data). The QA mode
                      # (qa.config.json "mode") decides which run: read-only → read; standard → +write; full → all
 # Optional, for a journey split into parts (one flow per whole journey is the default):
-# after: [other-flow-id]   run after these flows; skipped if one of them didn't pass
+# after: [other-flow-id]   run after these flows; skipped if one of them broke off or was skipped
 # restart: before          restart the app first (app.restart, or app.stop + app.start)
 # timeout: 25m             this flow's time limit (default: qa.config.json flowTimeout)
 # budgets: { lcpMs: 4000, consoleErrors: 2 fail }   this flow's page budgets (default: qa.config.json budgets)
@@ -27,7 +28,7 @@ data: write          # what it does to data: read (only looks) · write (creates
 1. Open /some/page
 2. Do the thing a user does (click, type, pick "the exact option", upload fixtures/<file>)
 3. ...
-4. Check the result where the user would (the list, the exported file, after a reload)
+4. Check the result where the user would (the list, the exported file, a second browser)
 
 ## What good looks like
 - After step 2: what the screen should show

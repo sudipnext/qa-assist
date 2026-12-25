@@ -1,6 +1,6 @@
-// Shared by the triage, plan and dashboard tests: a throwaway repo and hand-made run dirs (no browser needed).
+// Shared by the tests: one temp folder per test file, a throwaway repo and hand-made run dirs (no browser needed).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,37 @@ import { parseBug } from "../src/knowledge.mjs";
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const CLI = path.join(here, "..", "bin", "qagaze.mjs");
+
+// Every test file (its own process) gets one temp folder, removed when the file ends, also when its tests failed.
+// os.tmpdir() is that folder from here on, for the CLI, the apps and the browsers the tests start too. A test file
+// that needs nothing else from here has `import "./helpers.mjs"`.
+const TMP = mkdtempSync(path.join(os.tmpdir(), "qa-"));
+process.env.TMPDIR = TMP;
+process.on("exit", () => {
+  try {
+    rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (e) {
+    console.error(`left behind: ${e.message}`);
+  }
+});
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1)); // a stopped run cleans up too
+
+/** Runs the functions given to it at most `n` at a time: independent runs side by side, without a browser for each. */
+export function atMost(n) {
+  const waiting = [];
+  let free = n;
+  return async (fn) => {
+    if (free) free--;
+    else await new Promise((resolve) => waiting.push(resolve));
+    try {
+      return await fn();
+    } finally {
+      if (waiting.length) waiting.shift()();
+      else free++;
+    }
+  };
+}
+
 /** A real 1x1 image, so a browser can show it as a screenshot. */
 const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 

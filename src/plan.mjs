@@ -4,10 +4,10 @@
 // browser, no app start: the agent shows this to the user before the first run.
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isUp } from "./app.mjs";
-import { listFlows, orderFlows } from "./flows.mjs";
-import { DATA_TEXT, flowData, MODE_TEXT, modeBlocker, modeProblem, modeWarning } from "./modes.mjs";
-import { isBuildRun, unbuiltReason } from "./run.mjs";
+import { appHealth, restartPlan } from "./app.mjs";
+import { leftOutFlows, listFlows, missingEnv, orderFlows, selectFlows, syntaxErrors } from "./flows.mjs";
+import { flowData, MODE_TEXT, modeProblem, modeWarning } from "./modes.mjs";
+import { isBuildRun } from "./run.mjs";
 import { c, findQaDir, loadConfig, parseArgs, parseEnvFile, UsageError, withUrl } from "./util.mjs";
 
 export const PLAN_HELP = `qagaze plan [--only <ids>] [--tag <tags>] [--mode <mode>] [--url <base>] [--build] [--json]
@@ -29,62 +29,52 @@ Modes (qa.config.json "mode", or --mode for one run):
 
 Exit: 0 always (it's a plan), 2 usage/config.`;
 
-/** The plan as data: { baseUrl, app, mode, modeWarning, run[], skip[], needs[], gaps[] }. */
-export async function buildPlan(qaDir, { only, tag, mode: modeArg, url, build = false, probe = true } = {}) {
+/**
+ * The plan as data: { baseUrl, app, appWarning, mode, modeWarning, run[], skip[], needs[], gaps[] }. `parse`: also look for
+ * scripts Node can't parse, which starts a process for each; the dashboard asks for a plan every few seconds.
+ */
+export async function buildPlan(qaDir, { only, tag, mode: modeArg, url, build = false, probe = true, parse = false } = {}) {
   const config = withUrl(loadConfig(qaDir), url);
   if (modeArg !== undefined && modeProblem(modeArg)) throw new UsageError(`--mode: ${modeProblem(modeArg)}`);
   const mode = modeArg ?? config.mode;
-  const env = parseEnvFile(path.join(qaDir, ".env.qa"));
-  const all = orderFlows(listFlows(qaDir));
-  const unknown = (only ?? []).filter((id) => !all.some((f) => f.id === id));
-  if (unknown.length) throw new UsageError(`unknown flow id(s): ${unknown.join(", ")}`);
-  const flows = all.filter((f) => f.state !== "no-spec" && (!only?.length || only.includes(f.id)) && (!tag?.length || f.tags.some((t) => tag.includes(t))));
+  const envFile = parseEnvFile(path.join(qaDir, ".env.qa"));
+  const flows = selectFlows(orderFlows(listFlows(qaDir)), { only, tag });
 
   // `run --only <one id>` builds that flow: it runs whatever its state is and even when it's switched off.
-  const building = isBuildRun(only);
+  const left = leftOutFlows(flows, { config, mode, envFile, building: isBuildRun(only), build });
+  const broken = parse ? await syntaxErrors(flows.filter((f) => !left.has(f.id))) : new Map();
   const run = [];
   const skip = [];
-  const missingNames = new Set();
-  const modeNeeded = new Map(); // flow id -> mode it needs
-  const out = new Set();
   for (const f of flows) {
-    const data = flowData(f);
-    const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
-    const blockedAfter = f.after.find((d) => out.has(d));
-    let why = null;
-    const runsUnbuilt = build || (building && f.script && f.state !== "legacy-k6");
-    if (!building && config.disabled[f.id] !== undefined) why = `disabled: ${config.disabled[f.id] || "switched off"}`;
-    else if (f.state !== "ok" && !runsUnbuilt) why = f.state === "missing-script" ? "not built yet" : `${unbuiltReason(f)} (${f.state})`;
-    else if (modeBlocker(mode, f)) {
-      why = `needs mode ${data === "setup" ? "full" : "standard"} (it ${DATA_TEXT[data]})`;
-      modeNeeded.set(f.id, data === "setup" ? "full" : "standard");
-    } else if (f.restart === "before" && config.urlOverride) why = "restarts the app, which QAGaze doesn't run with --url";
-    else if (missing.length) {
-      why = `missing in .env.qa: ${missing.join(", ")}`;
-      missing.forEach((k) => missingNames.add(k));
-    } else if (blockedAfter) why = `runs after ${blockedAfter}, which won't run`;
-    const row = { id: f.id, title: f.title, data, dataSet: !!f.data, uses: f.requires, build: build && f.state !== "ok" };
-    if (why) skip.push({ ...row, why }), out.add(f.id);
-    else run.push(row);
+    const row = { id: f.id, title: f.title, data: flowData(f), dataSet: !!f.data, uses: f.requires, build: build && f.state !== "ok" };
+    const out = left.get(f.id);
+    if (!out) run.push({ ...row, syntaxError: broken.get(f.id) ?? null });
+    else skip.push({ ...row, why: out.why + (out.kind === "unbuilt" && f.spec && f.script ? ` (${f.state})` : "") });
   }
 
+  for (const f of flows) if (f.restart === "before" && !left.has(f.id)) restartPlan(config, f.id); // a config error, as in the run
+
   let app = "not checked";
+  const health = probe ? await appHealth(config.app) : {};
   if (probe) {
-    const up = await isUp(config.app.baseUrl, config.app.healthPath);
-    app = up ? "up" : config.urlOverride ? "not answering at that URL" : config.app.start ? `not up; QAGaze starts it with \`${config.app.start}\`` : "not up, and there's no app.start: start it and pass --url";
+    app = health.up ? "up" : config.urlOverride ? "not answering at that URL" : config.app.start ? `not up; QAGaze starts it with \`${config.app.start}\`` : "not up, and there's no app.start: start it and pass --url";
   }
 
   const needs = [];
-  if (missingNames.size) needs.push(`copy into qagaze/.env.qa from your env file (test accounts and keys only): ${[...missingNames].join(", ")}`);
-  for (const m of ["standard", "full"]) {
-    const ids = [...modeNeeded].filter(([, need]) => need === m).map(([id]) => id);
-    if (ids.length) needs.push(`mode ${m} to run ${ids.join(", ")}${m === "full" ? " (lets QA sign up test accounts and seed or reset data)" : " (lets QA create and clean up its own test data)"}`);
+  const leftFor = (kind) => flows.filter((f) => left.get(f.id)?.kind === kind);
+  const missing = new Set(leftFor("env").flatMap((f) => missingEnv(f, envFile)));
+  if (missing.size) needs.push(`copy into qagaze/.env.qa from your env file (test accounts and keys only): ${[...missing].join(", ")}`);
+  for (const [m, data] of [["standard", "write"], ["full", "setup"]]) {
+    const ids = leftFor("mode").filter((f) => flowData(f) === data).map((f) => f.id);
+    const then = []; // the flows that only wait for these: they'd run too
+    for (const f of leftFor("after")) if (f.after.every((d) => !left.has(d) || ids.includes(d) || then.includes(d))) then.push(f.id);
+    if (ids.length) needs.push(`mode ${m} to run ${ids.join(", ")}${then.length ? `, and then ${then.join(", ")}` : ""}${m === "full" ? " (lets QA sign up test accounts and seed or reset data)" : " (lets QA create and clean up its own test data)"}`);
   }
   if (app.startsWith("not up, and")) needs.push("a running app: start it the way you usually do and send the URL (not production)");
-  if (app === "not answering at that URL") needs.push(`the app answering at ${config.app.baseUrl}${config.app.healthPath === "/" ? "" : config.app.healthPath} (is it running, and reachable from here?)`);
-  const unlabelled = flows.filter((f) => !f.data).map((f) => f.id);
+  if (app === "not answering at that URL") needs.push(`the app answering at ${health.problem} (is it running, and reachable from here?)`);
+  const unlabelled = flows.filter((f) => f.spec && !f.data).map((f) => f.id);
 
-  return { baseUrl: config.app.baseUrl, urlOverride: !!config.urlOverride, app, mode, modeText: MODE_TEXT[mode], modeWarning: modeWarning(mode, config.app.baseUrl), run, skip, needs, gaps: coverageGaps(qaDir), unlabelled };
+  return { baseUrl: config.app.baseUrl, urlOverride: !!config.urlOverride, app, appWarning: health.warning ?? null, mode, modeText: MODE_TEXT[mode], modeWarning: modeWarning(mode, config.app.baseUrl, run), run, skip, needs, gaps: coverageGaps(qaDir), unlabelled };
 }
 
 /** The "not yet:" parts of knowledge/app.md lines: what the coverage map says no flow covers. */
@@ -93,30 +83,34 @@ export function coverageGaps(qaDir) {
   if (!existsSync(p)) return [];
   const text = readFileSync(p, "utf8").replace(/<!--[\s\S]*?-->/g, "");
   const gaps = [];
-  for (const line of text.split("\n")) {
+  for (const line of text.split(/\r?\n/)) {
     const m = /not (?:yet|covered)\s*:\s*(.+)$/i.exec(line);
     if (!m) continue;
-    const what = line.replace(/^\s*[-*]\s*/, "").split(/[:(]/)[0].replace(/`/g, "").trim();
+    // The label ends at the first `:` or `(` outside backticks: `/orders/:id` is one label.
+    const what = (/^(?:`[^`]*`|[^:(`])+/.exec(line.replace(/^\s*[-*]\s*/, ""))?.[0] ?? "").replace(/`/g, "").trim();
     gaps.push(`${what}: ${m[1].trim()}`);
   }
   return gaps;
 }
 
 export async function cmdPlan(argv) {
-  const args = parseArgs(argv, { only: "list", tag: "list", mode: "string", url: "string", build: "bool", json: "bool", help: "bool" });
+  const args = parseArgs(argv, { only: "list", tag: "list", mode: "string", url: "string", build: "bool", json: "bool", help: "bool" }, { hint: (ids) => `did you mean --only ${ids.join(",")}?` });
   if (args.help) return console.log(PLAN_HELP), 0;
   const qaDir = findQaDir();
-  const plan = await buildPlan(qaDir, { only: args.only, tag: args.tag, mode: args.mode, url: args.url, build: !!args.build });
+  const plan = await buildPlan(qaDir, { only: args.only, tag: args.tag, mode: args.mode, url: args.url, build: !!args.build, parse: true });
   if (args.json) return console.log(JSON.stringify(plan, null, 2)), 0;
 
   console.log(`QA plan · ${plan.baseUrl}${plan.urlOverride ? " (--url)" : ""} · app ${plan.app}`);
   console.log(`mode ${c.bold(plan.mode)}: ${plan.modeText}`);
-  if (plan.modeWarning) console.log(c.yellow(`! ${plan.modeWarning}`));
+  for (const w of [plan.appWarning, plan.modeWarning]) if (w) console.log(c.yellow(`! ${w}`));
   const w = Math.max(4, ...[...plan.run, ...plan.skip].map((f) => f.id.length));
   const line = (f, tail) => `  ${f.id.padEnd(w)}  ${f.data.padEnd(5)}  ${f.title}${tail ? c.dim(`  ${tail}`) : ""}`;
   console.log(`\nWill run (${plan.run.length}):`);
   if (!plan.run.length) console.log(c.dim("  nothing"));
-  for (const f of plan.run) console.log(line(f, [f.build && "build first", f.uses.length && `uses ${f.uses.join(", ")}`].filter(Boolean).join(" · ")));
+  for (const f of plan.run) {
+    console.log(line(f, [f.build && "build first", f.uses.length && `uses ${f.uses.join(", ")}`].filter(Boolean).join(" · ")));
+    if (f.syntaxError) console.log(c.yellow(`  ${"".padEnd(w)}  ! it will fail, its script is broken: ${f.syntaxError}`));
+  }
   if (plan.skip.length) {
     console.log(`\nWon't run (${plan.skip.length}):`);
     for (const f of plan.skip) console.log(line(f, f.why));
