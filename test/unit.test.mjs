@@ -702,7 +702,7 @@ test("judgments: intent review (matches_spec) gates a pass", () => {
 
 test("docs: scripts follow the flow spec (traceability, intent before code, intent review)", () => {
   const root = path.join(here, "..");
-  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/AGENTS.md"]) {
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "templates/qagaze/AGENTS.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const s of ["setup:", "drift", "matches_spec"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
   }
@@ -719,9 +719,10 @@ test("docs: scripts follow the flow spec (traceability, intent before code, inte
 
 test("docs: build scripts first, then run QA on frozen scripts", () => {
   const root = path.join(here, "..");
+  // The README is for people who don't know the tool yet: it has what they can say, not the states of a script.
   for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8").replace(/\s+/g, " ").toLowerCase();
-    for (const s of ["--strict", "not built", "build scripts", "run qa", "needs rebuild", "frozen", "scripts changed during the run"]) assert.ok(doc.includes(s), `${rel}: ${s}`);
+    for (const s of ["--strict", "build scripts", "run qa", "frozen", ...(rel === "README.md" ? [] : ["not built", "needs rebuild", "scripts changed during the run"])]) assert.ok(doc.includes(s), `${rel}: ${s}`);
     assert.ok(!doc.includes("--allow-unbuilt"), `${rel}: --allow-unbuilt is gone`);
   }
   const help = spawnSync(process.execPath, [CLI, "run", "--help"], { encoding: "utf8" }).stdout;

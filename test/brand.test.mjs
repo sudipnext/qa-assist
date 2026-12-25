@@ -1,11 +1,11 @@
-// QAGaze brand: the mark in src/brand.mjs (report.html) and docs/brand/ stay the same, the assets exist,
+// QAGaze brand: the logo in src/brand.mjs (report, dashboard) and in docs/brand/ stays the same, the assets exist,
 // and the docs use the name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BRAND_COLOR, FAVICON, INK_COLOR, MARK_SHAPES, MARK_SVG } from "../src/brand.mjs";
+import { BRAND_COLOR, BRAND_COLOR_DARK, FAVICON, ICON_SHAPE, INK_COLOR, MARK_SHAPES, MARK_SVG } from "../src/brand.mjs";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BRAND = path.join(ROOT, "docs", "brand");
@@ -18,29 +18,43 @@ function pngSize(file) {
   return [b.readUInt32BE(16), b.readUInt32BE(20)];
 }
 
-test("brand: report.html's mark is the docs/brand mark, in the brand colours", () => {
-  const mark = readFileSync(path.join(BRAND, "qagaze-mark.svg"), "utf8");
-  for (const shape of MARK_SHAPES) {
-    assert.ok(mark.includes(shape), `qagaze-mark.svg: ${shape}`);
-    for (const f of ["qagaze-wordmark.svg", "qagaze-wordmark-dark.svg"]) assert.ok(readFileSync(path.join(BRAND, f), "utf8").includes(shape), `${f}: ${shape}`);
-    assert.ok(MARK_SVG.includes(shape));
+const svgOf = (f) => readFileSync(path.join(BRAND, f), "utf8");
+/** The path data of an SVG file or string. */
+const paths = (text) => [...text.matchAll(/ d="([^"]+)"/g)].map((m) => m[1]);
+
+test("brand: the mark and colours in the code are those of docs/brand", () => {
+  // The favicon is qagaze-icon.svg; the header's mark takes the page's text colour and has a drop a page can colour.
+  assert.deepEqual(paths(ICON_SHAPE), paths(svgOf("qagaze-icon.svg")));
+  assert.ok(FAVICON.startsWith("data:image/svg+xml,") && decodeURIComponent(FAVICON).includes(ICON_SHAPE));
+  assert.ok(MARK_SHAPES.every((shape) => MARK_SVG.includes(shape)));
+  assert.match(MARK_SVG, /<path fill="currentColor"[^>]*><path class="drop" fill="#1363ff"/);
+  // Both wordmarks are one drawing, and so are the marks, each in the colours of its background.
+  const colours = (f) => [...new Set([...svgOf(f).matchAll(/fill="([^"]+)"/g)].map((m) => m[1]))];
+  for (const name of ["qagaze-mark", "qagaze-wordmark"]) {
+    assert.deepEqual(paths(svgOf(`${name}.svg`)), paths(svgOf(`${name}-dark.svg`)), name);
+    assert.deepEqual(colours(`${name}.svg`), [INK_COLOR, BRAND_COLOR]);
+    assert.deepEqual(colours(`${name}-dark.svg`), ["#f0f3f6", BRAND_COLOR_DARK]);
   }
-  assert.ok(FAVICON.startsWith("data:image/svg+xml,") && decodeURIComponent(FAVICON).includes(MARK_SHAPES[0]));
-  const doc = readFileSync(path.join(BRAND, "README.md"), "utf8");
-  for (const hex of [BRAND_COLOR, INK_COLOR]) assert.ok(doc.includes(hex), `brand README: ${hex}`);
+  assert.deepEqual(colours("qagaze-mark-mono.svg"), ["currentColor"]);
+  assert.deepEqual(paths(svgOf("qagaze-mark-mono.svg")), [paths(svgOf("qagaze-mark.svg")).join("")]);
+  const doc = svgOf("README.md");
+  for (const hex of [BRAND_COLOR, BRAND_COLOR_DARK, INK_COLOR]) assert.ok(doc.includes(hex), `brand README: ${hex}`);
   assert.ok(doc.includes("Nothing ships unseen."));
-  // The one-colour mark follows the text colour; the wordmarks need no font (text outlined to paths).
-  assert.match(readFileSync(path.join(BRAND, "qagaze-mark-mono.svg"), "utf8"), /fill="currentColor"/);
-  for (const f of ["qagaze-wordmark.svg", "qagaze-wordmark-dark.svg"]) assert.doesNotMatch(readFileSync(path.join(BRAND, f), "utf8"), /<text|font-family|@import|https?:\/\/(?!www\.w3\.org)/);
+  // The files need no font, no other file and no effects.
+  for (const f of readdirSync(BRAND).filter((x) => x.endsWith(".svg"))) assert.doesNotMatch(svgOf(f), /<text|font-family|@import|<image|filter|Gradient|https?:\/\/(?!www\.w3\.org)/, f);
 });
 
-test("brand: PNG sizes, social preview, the concepts kept", () => {
-  for (const s of [16, 32, 180, 512]) assert.deepEqual(pngSize(path.join(BRAND, "png", `qagaze-mark-${s}.png`)), [s, s]);
-  for (const f of ["qagaze-wordmark-1200.png", "qagaze-wordmark-dark-1200.png"]) assert.equal(pngSize(path.join(BRAND, "png", f))[0], 1200);
+test("brand: PNG sizes, and every file its README and the README name exists", () => {
+  for (const f of readdirSync(path.join(BRAND, "png"))) {
+    const size = Number(/-(\d+)\.png$/.exec(f)[1]);
+    assert.deepEqual(pngSize(path.join(BRAND, "png", f)), f.includes("wordmark") ? [size, 226] : [size, size], f);
+  }
   assert.deepEqual(pngSize(path.join(BRAND, "social-preview.png")), [1280, 640]);
-  const concepts = readdirSync(path.join(BRAND, "concepts")).filter((f) => f.endsWith(".svg"));
-  assert.equal(concepts.length, 3, concepts.join(", "));
-  for (const f of concepts) assert.ok(statSync(path.join(BRAND, "concepts", "png", f.replace(".svg", "-16.png"))).size > 0, f);
+  for (const [dir, file] of [[BRAND, "README.md"], [ROOT, "README.md"]]) {
+    const local = [...readFileSync(path.join(dir, file), "utf8").matchAll(/(?:src|srcset)="(?!https?:)([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(local.length > 3);
+    for (const f of local) assert.ok(existsSync(path.join(dir, f)), f);
+  }
 });
 
 test("brand: the old name is gone: no qa-assist or k6 outside the changelog", () => {

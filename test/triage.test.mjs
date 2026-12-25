@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { formatBug, parseBug } from "../src/knowledge.mjs";
 import { CLI, finding, judge, makeRepo, makeRun } from "./helpers.mjs";
 
@@ -187,6 +188,43 @@ test("commands that change knowledge/ at the same moment don't undo each other",
   assert.deepEqual([totals.seenCount, totals.priority, totals.userSeverity, totals.triageNote], [2, "p0", "minor", "seen by the CEO"]);
   assert.deepEqual([bugs().Typo.status, bugs().Typo.seenCount, bugs()["Banner slides in"].status], ["wontfix", 2, "open"]);
   assert.ok(!existsSync(lock));
+});
+
+test("a lock that a killed command left is taken over by one command at a time", async () => {
+  const { qaDir } = makeRepo();
+  const lock = path.join(qaDir, "knowledge", ".lock");
+  const count = path.join(qaDir, "count");
+  const WORKERS = 8;
+  const ROUNDS = 15;
+  // Every worker adds 1 in every round, and all start at the same moment on a lock that looks old.
+  const gate = new Int32Array(new SharedArrayBuffer(8)); // [the round, how many are done with it]
+  const code = `
+    const { workerData: { gate, qaDir, count, ROUNDS } } = require("node:worker_threads");
+    const { readFileSync, writeFileSync } = require("node:fs");
+    import(${JSON.stringify(new URL("../src/knowledge.mjs", import.meta.url).href)}).then(({ withLedger }) => {
+      for (let round = 1; round <= ROUNDS; round++) {
+        while (Atomics.load(gate, 0) < round) Atomics.wait(gate, 0, round - 1);
+        withLedger(qaDir, () => {
+          const n = Number(readFileSync(count, "utf8"));
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+          writeFileSync(count, String(n + 1));
+        });
+        Atomics.add(gate, 1, 1);
+      }
+    });`;
+  writeFileSync(count, "0");
+  const workers = Array.from({ length: WORKERS }, () => new Worker(code, { eval: true, workerData: { gate, qaDir, count, ROUNDS } }));
+  const failed = new Promise((_, reject) => workers.forEach((w) => w.on("error", reject)));
+  for (let round = 1; round <= ROUNDS; round++) {
+    mkdirSync(lock, { recursive: true });
+    utimesSync(lock, new Date(0), new Date(0));
+    Atomics.store(gate, 0, round);
+    Atomics.notify(gate, 0);
+    while (Atomics.load(gate, 1) < WORKERS * round) await Promise.race([new Promise((r) => setTimeout(r, 5)), failed]);
+  }
+  await Promise.all(workers.map((w) => w.terminate()));
+  assert.equal(readFileSync(count, "utf8"), String(WORKERS * ROUNDS), "no update was lost");
+  assert.deepEqual(readdirSync(path.join(qaDir, "knowledge")).filter((f) => f.startsWith(".lock")), []);
 });
 
 test("triage and decide write the user's own date", () => {

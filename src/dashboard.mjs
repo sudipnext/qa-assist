@@ -17,7 +17,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { FAVICON, markSvg } from "./brand.mjs";
+import { BRAND_COLOR_DARK, FAVICON, markSvg } from "./brand.mjs";
 import { describeMatch, loadDecisions, ruleFindings } from "./decisions.mjs";
 import { inLedger, ledgerId, ledgerSkipReason, loadBugs } from "./knowledge.mjs";
 import { LIVE_JSONL, pidAlive, runState } from "./live.mjs";
@@ -439,7 +439,7 @@ const sameToken = (a, b) => {
 const attr = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 /** dashboard.html with the brand and this response's script nonce filled in. */
 function pageHtml(nonce) {
-  return readFileSync(PAGE, "utf8").replaceAll("__NONCE__", nonce).replace("__FAVICON__", attr(FAVICON)).replace("__MARK__", markSvg({ size: 24 }));
+  return readFileSync(PAGE, "utf8").replaceAll("__NONCE__", nonce).replace("__FAVICON__", attr(FAVICON)).replace("__MARK__", markSvg({ size: 24 })).replace("__BRAND_DARK__", BRAND_COLOR_DARK);
 }
 
 /** The cookie names the port: browsers share cookies between ports, and every repo's dashboard has its own. */

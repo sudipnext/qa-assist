@@ -1,107 +1,60 @@
 # QAGaze brand
 
-<img src="png/qagaze-mark-180.png" alt="QAGaze mark" width="90"> &nbsp;
-<img src="qagaze-wordmark.svg" alt="QAGaze wordmark" width="300">
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="qagaze-wordmark-dark.svg">
+    <img src="qagaze-wordmark.svg" alt="QAGaze" width="340">
+  </picture>
+</p>
 
 **Nothing ships unseen.**
 
 ## Name
 
-- Written **QAGaze**: one word, capital Q, A and G. In running prose "QA Gaze" is fine when the
-  one-word form reads badly (a heading in all caps, a spoken script).
+- Written **QAGaze**: one word, capital Q, A and G. Never "Qagaze", "QaGaze", "QA-Gaze" or "QAgaze".
 - Said "Q-A gaze": the letters Q and A, then *gaze*.
-- `qagaze`, all lowercase, only where a machine reads it: the command, the npm package name, the repo
-  folder (`qagaze/`), the GitHub repo (`sudipnext/qagaze`), file names.
-- Never "Qagaze", "QaGaze", "QA-Gaze" or "QAgaze".
+- `qagaze`, all lowercase, only where a machine reads it: the command, the package, the repo, the folder `qagaze/`.
 
-Tagline: **Nothing ships unseen.** (sentence case, with the full stop). One-line pitch: *QA for teams
-without a QA team.*
+Tagline: **Nothing ships unseen.** (sentence case, with the full stop). One-line pitch: *QA for teams without a QA team.*
 
-## The mark
+## The logo
 
-An eye whose pupil carries a check mark, on a rounded tile: the agent **looks** at every screen, and what
-it saw is **verified**.
+The Q is an eye, and its tail is the pupil, moved to the corner it looks at. The tail's corner is square like the corner of a
+screen, and the ring keeps the same distance from it all the way round, which is what makes it a Q and not a C.
 
-| | |
-|---|---|
-| <img src="png/qagaze-mark-512.png" width="128" alt=""> | `qagaze-mark.svg`: full colour. Use it everywhere you can. The tile carries its own background, so it works on light and dark pages alike. |
-| <img src="qagaze-mark-mono.svg" width="64" alt=""> | `qagaze-mark-mono.svg`: one colour (`currentColor`; eye and check are cut out). For places that allow one ink only: favicons in monochrome UIs, embossing, a single-colour print. |
+The letters are drawn for the mark, with about the thickness of its ring and the same square corner in the *a*. They are outlines,
+so no font is needed, and the wordmark never stands next to a second Q.
 
-### How it was chosen
+| | File | Use it for |
+|---|---|---|
+| <img src="png/qagaze-wordmark-1200.png" alt="" width="150"> | `qagaze-wordmark.svg`, `qagaze-wordmark-dark.svg` | the name: README, website, slides. From 24 px high. |
+| <img src="png/qagaze-mark-180.png" alt="" width="56"> | `qagaze-mark.svg`, `qagaze-mark-dark.svg` | the mark alone, from 32 px. |
+| <img src="png/qagaze-icon-32.png" alt="" width="32"> | `qagaze-icon.svg` | 16 to 32 px: favicons, tabs. One blue that shows on light and dark. |
+| <img src="png/qagaze-avatar-512.png" alt="" width="56"> | `qagaze-avatar.svg` | profile pictures: a full square that survives a round crop. |
+| | `qagaze-mark-mono.svg` | one colour only (`currentColor`): print, engraving. |
 
-Three concepts were drawn on the same 64-unit grid and rendered at 512 px and 16 px on white and on
-GitHub's dark background (`node docs/brand/render.mjs --concepts`;
-[contact sheet](concepts/png/contact-sheet.png)). They are kept in [`concepts/`](concepts/).
-
-| Concept | 512 px | 16 px | Verdict |
-|---|---|---|---|
-| A. Eye with a check-mark pupil (`concepts/a-eye-check-pupil.svg`) | <img src="concepts/png/a-eye-check-pupil-512.png" width="64"> | <img src="concepts/png/a-eye-check-pupil-16.png" width="16"> | Reads as "looked and verified" at large sizes, but the outline thins to a 1 px blue ring at 16 px and nearly disappears on dark backgrounds. |
-| **B. Eye in a rounded square** (`concepts/b-eye-app-icon.svg`) | <img src="concepts/png/b-eye-app-icon-512.png" width="64"> | <img src="concepts/png/b-eye-app-icon-16.png" width="16"> | **Chosen.** The tile is a solid shape that holds at 16 px on any background, the white eye stays recognisable, and it doubles as an app icon and favicon. |
-| C. Magnifier lens shaped like an eye (`concepts/c-eye-magnifier.svg`) | <img src="concepts/png/c-eye-magnifier-512.png" width="64"> | <img src="concepts/png/c-eye-magnifier-16.png" width="16"> | Says "inspect" well but has no room for the check, so it loses "verified"; the handle turns to noise at 16 px. |
-
-The final mark refines B with concept A's idea: the pupil is the dark neutral instead of blue, so at
-16 px it reads as a strong dot (an eye looking back at you), and from 32 px up the white check inside
-it is crisp.
+`png/` has all but the one-colour mark as pictures, and `social-preview.png` (1280 x 640) is for the repo's social preview (Settings → General).
+After a change to an SVG, run `node docs/brand/render.mjs` (it needs Google Chrome).
 
 ## Colours
 
 | Name | Hex | Use |
 |---|---|---|
-| Gaze blue | `#185fa5` | The tile, "QA" in the wordmark, links and accents. The same blue as the accent in `report.html`. 6.5:1 on white. |
-| Ink | `#1b2430` | The pupil, "Gaze" in the wordmark, headings on light backgrounds. |
-| White | `#ffffff` | The eye and the check. |
-| Gaze blue light | `#6cabea` | "QA" in the wordmark on dark backgrounds only (7.7:1 on `#0d1117`). Not for the mark. |
-| Paper | `#f2f4f7` | "Gaze" in the wordmark on dark backgrounds. |
+| Ink | `#0d1117` | the ring and the letters on light backgrounds |
+| Gaze blue | `#1363ff` | the drop, the icon, badges. 4.9:1 on white |
+| Paper | `#f0f3f6` | the ring and the letters on dark backgrounds |
+| Gaze blue, light | `#5b93ff` | the drop on dark backgrounds. 6.4:1 on Ink |
+| Gaze blue, deep | `#0f55e0` | links and buttons in the report and the dashboard, 6.2:1 on white. In dark mode they are `#a9c5ff` |
 
-One brand colour and one dark neutral. No gradients, shadows or outlines.
+Red, amber and green belong to the verdicts of a report, so the brand doesn't use them.
 
-## Wordmark
+## Rules
 
-The mark followed by "QAGaze" with **QA** in Gaze blue and **Gaze** in Ink, so it reads "QA gaze". The
-letters are Noto Sans Bold outlined to paths, so the SVG looks the same everywhere and needs no font.
+- Leave free space around the logo: a quarter of its height on every side.
+- Use the light files on light backgrounds and the dark ones on dark backgrounds.
+- Don't recolour, stretch, rotate or outline it, and add no shadow, glow or gradient.
+- Don't retype the name in a font as a logo, and don't put the mark in front of the wordmark: its Q is the mark.
+  The one exception is the header of the report and the dashboard: the small mark, then the page's title as text.
 
-- `qagaze-wordmark.svg`: on white or light backgrounds.
-- `qagaze-wordmark-dark.svg`: on dark backgrounds (Gaze blue light + Paper). The README switches to it in
-  GitHub's dark mode with `<picture>`.
-
-Body text next to the brand uses the system sans stack: `system-ui, -apple-system, "Segoe UI", Roboto,
-"Helvetica Neue", Arial, sans-serif`.
-
-## Clear space and size
-
-- Keep clear space around the mark of at least a quarter of its width (16 units of the 64-unit grid) on
-  every side; around the wordmark, a quarter of its height.
-- Smallest size: the mark at 16 px (it was tuned for it); the wordmark at 24 px tall. Below that, use the
-  mark alone.
-
-## Do and don't
-
-Do:
-
-- Use the full-colour mark on any background; it brings its own tile.
-- Use the dark wordmark on dark backgrounds, the light one on light backgrounds.
-- Scale proportionally, from the SVGs.
-
-Don't:
-
-- Recolour the mark, swap Gaze blue and Ink, or add gradients, shadows, glows or outlines.
-- Stretch, rotate or crop the mark, or put it on a busy photo.
-- Set "QAGaze" in another font next to the mark, or drop the colour split in the wordmark.
-- Remove the tile and float the eye on its own (use `qagaze-mark-mono.svg` if you need one colour).
-
-## Assets
-
-| File | What |
-|---|---|
-| `qagaze-mark.svg` | the mark, full colour (64 x 64 viewBox) |
-| `qagaze-mark-mono.svg` | the mark, one colour (`currentColor`) |
-| `qagaze-wordmark.svg` | mark + "QAGaze", for light backgrounds (414 x 96) |
-| `qagaze-wordmark-dark.svg` | mark + "QAGaze", for dark backgrounds |
-| `png/qagaze-mark-{16,32,180,512}.png` | the mark as PNG (favicon, tab icon, Apple touch icon, avatars) |
-| `png/qagaze-wordmark-1200.png`, `png/qagaze-wordmark-dark-1200.png` | the wordmarks, 1200 px wide, transparent |
-| `social-preview.png` | 1280 x 640, for the GitHub repo's social preview (Settings → General) |
-| `concepts/` | the three concepts and their 512 / 16 px renders |
-| `render.mjs` | regenerates the PNGs: `node docs/brand/render.mjs` (assets), `--concepts` (concepts) |
-
-In code, the mark and colours live in `src/brand.mjs` (`report.html`'s header and favicon use it);
-`test/brand.test.mjs` checks it matches `qagaze-mark.svg`.
+In code, `src/brand.mjs` has the icon (the favicon), a slightly heavier mark for the headers of the report and the dashboard,
+and the brand colours. `test/brand.test.mjs` checks that the icon and the colours match these files.

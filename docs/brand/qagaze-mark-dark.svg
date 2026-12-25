@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="QAGaze">
+  <!-- QAGaze mark for dark backgrounds. -->
+  <path fill="#f0f3f6" d="M61.5 37.47A30 30 0 1 0 37.47 61.5A17 17 0 0 1 32.27 52A20 20 0 1 1 52 32.27A17 17 0 0 1 61.5 37.47Z"/>
+  <path fill="#5b93ff" d="M49 36A13 13 0 0 1 62 49L62 62L49 62A13 13 0 0 1 36 49A13 13 0 0 1 49 36Z"/>
+</svg>
