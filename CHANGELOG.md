@@ -72,6 +72,8 @@ stricter too: a failed check always fails the run, and a bug closes only when th
 
 ### Changed
 
+- **A new logo.** The Q is an eye, and its tail is the pupil in the corner it looks at. The report and the dashboard have it
+  too, with calmer colours, and the agent's summary is in the page's own font.
 - `summary.md` compares a run with the last similar one (same kind, `--env`, URL and crawl settings), flow by
   flow, not with whatever ran before it. "Last" goes by when a run started, also for runs from other time zones.
 - The same title in the same flow is the same bug, also when its step or category changed.

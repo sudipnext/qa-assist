@@ -9,10 +9,10 @@
      Everything on it is data from the repo or the tested app, so it's built with textContent, never as HTML. -->
 <style nonce="__NONCE__">
 /* The palette of report.html (src/report.mjs CSS), so the two read as one product. */
-:root{color-scheme:light;--bg:#f7f7f5;--card:#fff;--text:#1f1f1d;--muted:#63625e;--border:rgba(0,0,0,.1);--field:#8a8983;--neutral:#efeee9;
---ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#7d4a0a;--acc-bg:#e6f1fb;--acc:#185fa5;--on-acc:#fff}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141413;--card:#1f1f1e;--text:#ecebe6;--muted:#a8a69f;--border:rgba(255,255,255,.1);--field:#77756f;--neutral:#2a2a28;
---ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#0c447c;--acc:#b5d4f4;--on-acc:#10243a}}
+:root{color-scheme:light;--bg:#f6f7f9;--card:#fff;--text:#14181f;--muted:#5b6472;--border:rgba(13,17,23,.1);--field:#838d9b;--neutral:#eef1f5;
+--ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#7d4a0a;--acc-bg:#e5eeff;--acc:#0f55e0;--on-acc:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d1117;--card:#161b22;--text:#e9edf2;--muted:#9aa5b3;--border:rgba(255,255,255,.1);--field:#6b7686;--neutral:#212833;
+--ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#12306e;--acc:#a9c5ff;--on-acc:#0d1117}.drop{fill:__BRAND_DARK__}}
 *{box-sizing:border-box}
 html{scroll-padding-top:72px}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -57,7 +57,7 @@ textarea{width:100%;min-height:84px;resize:vertical;display:block;padding:8px 12
 .shot{display:block;width:100%;padding:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--neutral);cursor:zoom-in}
 .shot img{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top}
 .shot.bad{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
-.summary{font:16px/1.6 Georgia,"Times New Roman",serif;margin-top:8px;max-width:72ch;white-space:pre-wrap;overflow-wrap:anywhere}
+.summary{font-size:16px;line-height:1.6;margin-top:8px;max-width:72ch;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .rows>li{border-top:1px solid var(--border)}.rows>li:first-child{border-top:0}
 details>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:10px 0}

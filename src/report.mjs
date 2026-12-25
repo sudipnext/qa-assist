@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { c, consoleText, parseArgs, readJson, readText, resolveRunDir, UsageError, writeFileSafe } from "./util.mjs";
 import { budgetText } from "./budgets.mjs";
-import { FAVICON, MARK_SVG, PRODUCT, TAGLINE } from "./brand.mjs";
+import { BRAND_COLOR_DARK, FAVICON, MARK_SVG, PRODUCT, TAGLINE } from "./brand.mjs";
 import { bugSeverity, CATEGORIES, cleaner, LEDGER_LABEL, ledgerLine, ledgerMarkdown, ledgerSkipReason, loadBugs, qaDirOfRun, seenElsewhere, updateLedger, withBlock, withLedger, withLedgerBlock } from "./knowledge.mjs";
 import { MODES } from "./modes.mjs";
 import { PRIORITY_TEXT, triageOf } from "./triage.mjs";
@@ -39,7 +39,7 @@ verdict. A failed scripted check is never suppressed (the gate is facts); it get
   --force   with --draft: replace a judgments.json that's already there`;
 
 export function cmdReport(argv) {
-  const args = parseArgs(argv, { help: "bool", open: "bool", draft: "bool", force: "bool" }, { max: 1 });
+  const args = parseArgs(argv, { help: "bool", draft: "bool", force: "bool" }, { max: 1 });
   if (args.help) return console.log(REPORT_HELP), 0;
   if (args.force && !args.draft) throw new UsageError("--force goes with --draft");
   const runDir = resolveRunDir(args._[0]);
@@ -714,13 +714,13 @@ ${list("Skipped", cr.skipped, (x) => `<span class="mono">${esc(x.url)}</span><sp
 }
 
 const CSS = `
-:root{color-scheme:light dark;--bg:#f7f7f5;--card:#fff;--text:#1f1f1d;--muted:#6b6a66;--border:rgba(0,0,0,.09);--neutral:#efeee9;
---ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#854f0b;--acc-bg:#e6f1fb;--acc:#185fa5;--radius:8px}
-@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1f1f1e;--text:#ecebe6;--muted:#9c9a93;--border:rgba(255,255,255,.08);--neutral:#2a2a28;
---ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#0c447c;--acc:#b5d4f4}}
+:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--text:#14181f;--muted:#5b6472;--border:rgba(13,17,23,.1);--neutral:#eef1f5;
+--ok-bg:#eaf3de;--ok:#3b6d11;--bad-bg:#fcebeb;--bad:#a32d2d;--warn-bg:#faeeda;--warn:#854f0b;--acc-bg:#e5eeff;--acc:#0f55e0;--radius:8px}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--text:#e9edf2;--muted:#9aa5b3;--border:rgba(255,255,255,.1);--neutral:#212833;
+--ok-bg:#27500a;--ok:#c0dd97;--bad-bg:#501313;--bad:#f7c1c1;--warn-bg:#412402;--warn:#fac775;--acc-bg:#12306e;--acc:#a9c5ff}.drop{fill:${BRAND_COLOR_DARK}}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:anywhere}
 main{max-width:1100px;margin:0 auto;padding:24px 16px}.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 20px;margin-bottom:12px}
-.head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;margin-bottom:8px}.head>div{flex:1 1 190px;min-width:0}h1{font-size:20px;font-weight:500;margin:0}.mark{color:var(--acc);display:inline-flex;vertical-align:-3px;margin-right:8px}
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;margin-bottom:8px}.head>div{flex:1 1 190px;min-width:0}h1{font-size:20px;font-weight:500;margin:0}.mark{display:inline-flex;vertical-align:-3px;margin-right:9px}
 .lbl{color:var(--muted);font-size:13px}.small{font-size:12px}.card>.small:not(.row){margin-top:6px}.grow{flex:1;min-width:0}.mono,pre{font-family:ui-monospace,Menlo,monospace;font-size:12px}
 pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px;white-space:pre-wrap;color:var(--muted);margin:12px 0 0}
 .pre{white-space:pre-wrap}.group+.group{margin-top:14px}.ghead{margin:4px 0 2px}.depth{display:grid;gap:6px;padding:6px 0}.depth ol{margin:2px 0 0 18px;padding:0}.kv{display:grid;gap:2px}.evrow{display:flex;gap:6px;flex-wrap:wrap}.cmd{user-select:all;font-family:ui-monospace,Menlo,monospace;font-size:12px}.checks{margin-top:8px}.checks .row>:first-child{width:14px;text-align:center}.pill{font-size:12px;padding:2px 8px;border-radius:var(--radius);white-space:nowrap}.pill.big{font-size:14px;padding:4px 12px}
@@ -728,7 +728,7 @@ pre.mono{background:var(--neutral);border-radius:var(--radius);padding:10px 12px
 .neutral{background:var(--neutral);color:var(--muted)}.accent{background:var(--acc-bg);color:var(--acc)}.t-ok{color:var(--ok)}.t-bad{color:var(--bad)}.t-warn{color:var(--warn)}
 .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:8px}.metric{background:var(--neutral);border-radius:var(--radius);padding:10px 12px}
 .metric .val{font-size:20px;font-weight:500}.metric .sub{font-size:12px;color:var(--muted)}
-.voice{font-family:Georgia,"Times New Roman",serif;font-size:16px;line-height:1.6;margin-top:4px}
+.voice{font-size:16px;line-height:1.6;margin-top:4px;max-width:78ch}
 .row{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--border)}.row.small{padding:6px 0}.finding{align-items:flex-start}.finding>.pill:first-child{min-width:60px;text-align:center}
 .thumb{width:96px;aspect-ratio:16/10;object-fit:cover;object-position:top;border-radius:6px;border:1px solid var(--border);cursor:zoom-in}
 .steps{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}

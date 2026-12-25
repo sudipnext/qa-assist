@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="QAGaze">
+  <!-- QAGaze avatar: a full square that survives being cropped to a circle. -->
+  <rect width="64" height="64" fill="#0d1117"/>
+  <path fill="#f0f3f6" d="M50.29 35.39A18.6 18.6 0 1 0 35.39 50.29A10.54 10.54 0 0 1 32.16 44.4A12.4 12.4 0 1 1 44.4 32.16A10.54 10.54 0 0 1 50.29 35.39Z"/>
+  <path fill="#5b93ff" d="M42.54 34.48A8.06 8.06 0 0 1 50.6 42.54L50.6 50.6L42.54 50.6A8.06 8.06 0 0 1 34.48 42.54A8.06 8.06 0 0 1 42.54 34.48Z"/>
+</svg>

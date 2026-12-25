@@ -1,69 +1,116 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/qagaze-wordmark-dark.svg">
-    <img src="docs/brand/qagaze-wordmark.svg" alt="QAGaze" width="360">
+    <img src="docs/brand/qagaze-wordmark.svg" alt="QAGaze" width="380">
   </picture>
 </p>
 
+<h3 align="center">Browser QA for web apps, done by your coding agent</h3>
+
 <p align="center">
-  <strong>QA for teams without a QA team.</strong><br>
-  Describe what to test in your web app in plain language. Your coding agent turns it into Playwright scripts, runs them,
+  QAGaze is a command-line tool and a skill for Claude Code, Codex and other coding agents.<br>
+  Say in plain language what to test. Your agent writes the Playwright scripts, runs them,<br>
   looks at every screenshot and reports the bugs.
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#first-run">First run</a> ·
-  <a href="docs/GUIDE.md">Guide</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="LICENSE">MIT licence</a> ·
-  Node 20 or newer
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/package-json/v/sudipnext/qagaze?style=flat-square&label=version&labelColor=30363d&color=1363ff" alt="Version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-1363ff?style=flat-square&labelColor=30363d" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A5%2020-1363ff?style=flat-square&labelColor=30363d" alt="Node 20 or newer">
+  <img src="https://img.shields.io/badge/built%20on-Playwright-1363ff?style=flat-square&labelColor=30363d" alt="Built on Playwright">
 </p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#what-you-get">What you get</a> &nbsp;·&nbsp;
+  <a href="docs/GUIDE.md">Guide</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<br>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.png">
+    <img src="docs/images/how-light.png" width="860" alt="How it works, in three steps. 1, you say what to test: a text file with four numbered steps, from adding two teapots to placing the order, and what good looks like: the same total as in the cart. 2, QAGaze runs it: a screenshot of each step; three passed, and the fourth failed because the total is $83.00 instead of $75.20. 3, your agent reports the bug: a blocker, the order costs more than the cart said, with the likely cause.">
+  </picture>
+</p>
+
+## Quick start
+
+**1. Install it,** once per machine. You need git and Node 20 or newer.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sudipnext/qagaze/main/install.sh | sh
+```
+
+**2. Restart your coding agent, open it in your app's repo and say:**
+
+> Start QA
+
+It finds out how to start your app, looks at the pages it can reach and drafts what to test. Then it asks you once: is the
+draft right, how much may it change in your app, and what does it need from you, such as a test account? Say **"go"**, and it
+writes the scripts, runs them and answers with a verdict, the top bugs and a report.
+
+After that, say **"run QA"** when you want to know if the app still works, and **"build scripts"** when you add or change what
+to test. The guide has [more you can say](docs/GUIDE.md#4-running-qa).
+
+QAGaze needs no API key of its own: the agent you already use looks at the screenshots, which counts toward your normal usage.
+It works with any coding agent that can run commands and look at images.
+
+<details>
+<summary><b>Just want a quick look?</b> Crawl a running app, with no agent</summary>
+
+<br>
+
+In your repo:
+
+```bash
+qagaze init                                  # creates qagaze/
+qagaze crawl --url http://localhost:3000     # your app's address
+```
+
+It follows the links on your site from the start page, up to 3 links deep and 50 pages unless you ask for more. It prints
+the broken links, the page errors and the path of a report with all screenshots.
+
+</details>
+
+<details>
+<summary><b>What the installer does</b></summary>
+
+<br>
+
+It puts the tool and Playwright in `~/.qagaze` and links the `qagaze` command into `~/.local/bin`. It downloads a Chromium
+only when it finds no Chrome, Chromium, Edge or Brave (on a Mac it looks for Chrome only). It also puts a skill that teaches agents QAGaze into `~/.claude`,
+`~/.codex`, `~/.hermes` and `~/.agents`, whichever exist. Later, `qagaze upgrade` updates the tool and the skill.
+
+Without installing, `npx -y github:sudipnext/qagaze <command>` works in place of `qagaze <command>`.
+
+</details>
+
+## How it works
+
+1. **You say what to test.** Each user journey is a *flow*: a text file with numbered steps and what good looks like. Your
+   agent drafts the first ones, and you correct them in the chat or in the file.
+2. **QAGaze runs it.** Your agent writes one script per flow. From then on, `qagaze run` runs the scripts in a hidden browser
+   without the agent, and saves a screenshot, the page's text, errors and timings of every step.
+3. **Your agent reports the bugs.** It compares every screenshot with your text, so it also sees what no script checks. Each
+   bug has a number: answer "F2 is intended" or "F1 first", and later runs remember it.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.png">
-    <img src="docs/images/report-light.png" width="830" alt="A QAGaze report with the verdict Fail: 3 of 4 flows passed. The first finding is a blocker, an order that costs more than the cart said, with its impact, steps to reproduce, expected and actual result, likely cause and suggested fix.">
+    <img src="docs/images/report-light.png" width="860" alt="A QAGaze report with the verdict Fail: 3 of 4 flows passed. The first finding is a blocker, an order that costs more than the cart said, with its impact, steps to reproduce, expected and actual result, likely cause and suggested fix.">
   </picture>
 </p>
 
-<p align="center"><sub>The top of a real report. The app is a small demo shop with a few bugs in it.</sub></p>
-
-It works with Claude Code, Codex, Hermes and any other coding agent that can run commands and look at images. QAGaze
-itself needs no API key: the agent you already use is the judge.
-
-## How it works
-
-**1. You write what to test,** one *flow* per user journey, or say it in the chat and correct the agent's draft. This one
-found the bug above:
-
-```markdown
----
-id: checkout
-title: A guest can buy with a discount code
-data: write
----
-## Steps
-1. Open the teapot and add 2 to the cart
-2. Apply the discount code WELCOME10
-3. Check out as a guest: name "QA Guest", email qa+guest@example.test, any address
-4. Place the order
-
-## What good looks like
-- After step 2: a discount of $7.80 and a total of $75.20
-- After step 4: "Thank you", an order number, and the same total as in the cart
-```
-
-**2. Your agent writes the script once, and `qagaze run` replays it** in headless Chrome, with no agent in the loop. It
-records every step: the screenshot, the page's text, console errors, failed requests, accessibility problems and
-loading times.
-
-<p align="center">
-  <img src="docs/images/terminal.png" width="830" alt="The end of a run in the terminal: the checkout flow fails at step 4 because the total is $83.00 instead of $75.20, two more flows pass, and the last lines say GATE FAILED, how long it took and where the report is.">
-</p>
+<p align="center"><sub>The report on a small demo shop that has a few bugs in it on purpose.</sub></p>
 
 <details>
-<summary>What the script looks like</summary>
+<summary><b>What a script looks like</b></summary>
+
+<br>
 
 `qagaze/scripts/checkout.flow.mjs`, shortened. There is one `step()` for each numbered step, and `page` and `expect` are
 Playwright's own.
@@ -94,89 +141,73 @@ export default flow("A guest can buy with a discount code", async ({ page }) => 
 
 </details>
 
-**3. The agent looks at every screenshot, and you have the last word.** In the demo shop, the script caught the wrong
-total. The agent also saw what no script checked: a product name printed over its price, and an account page that says
-"Customer since Invalid Date". Answer in plain words, "F2 is intended" or "F1 first", and the next run remembers it.
+<details>
+<summary><b>What a run prints</b></summary>
 
-## Install
+<br>
 
-You need git, Node 20 or newer, and a coding agent. Once per machine:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/sudipnext/qagaze/main/install.sh | sh
+```text
+▶ checkout
+  ✓ 1. Add two teapots to the cart 0.3s
+  ✓ 2. Apply the discount code 0.1s
+  ✓ 3. Check out as a guest 0.1s
+  ✗ 4. Place the order 10.1s  the order's total differs from the cart's · … · Expected: "$75.20" · Received: "$83.00"
+  FAILED checkout (13.1s)  step 4 "4. Place the order": the order's total differs from the cart's · …
+▶ search
+  ✓ 1. Search for "mug" 0.2s
+  ✓ 2. Search for "zebra" 0.1s
+  passed search (2.3s)
+…
+GATE FAILED  3 passed, 1 failed, 0 skipped · 1 accessibility rule broken, 4 across flows (warn) · 1 budget breach (warn)
 ```
 
-This puts the tool and Playwright in `~/.qagaze` and links the `qagaze` command into `~/.local/bin`. It downloads a
-Chromium only when it finds no Chrome, Chromium, Edge or Brave. It also puts a skill that teaches agents QAGaze into
-`~/.claude`, `~/.codex`, `~/.hermes` and `~/.agents`, whichever exist: restart your agent so it picks that up. Later,
-`qagaze upgrade` updates the tool and the skill.
-
-Without installing, `npx -y github:sudipnext/qagaze <command>` works in place of `qagaze <command>`.
-
-## First run
-
-Open your agent in your repo and say:
-
-> Start QA
-
-1. **It prepares:** creates `qagaze/`, finds out how to start your app, drafts a few flows and crawls every page it can reach
-   without signing in.
-2. **It asks once:** one message with what the crawl found, the flows and the questions only you can answer, such as how much
-   QA may change and which test accounts to put in `qagaze/.env.qa`.
-3. **You say "go".** It writes the scripts, runs them and answers with the verdict, the top findings and the path of the
-   report.
-
-Commit `qagaze/`, so that your team shares the flows, scripts and known bugs. `.env.qa` and the reports stay out of git.
-
-After that, **"run QA"** runs the scripts as they are and reports, and **"build scripts"** writes those of new and changed
-flows. The guide has [everything else you can say](docs/GUIDE.md#4-running-qa) and
-[the setup by hand](docs/GUIDE.md#2-once-per-repo-start-qa).
-
-**Only want a quick look?** Crawl an app that is already running, with no flows and no agent. In your repo:
-
-```bash
-qagaze init                                  # creates qagaze/
-qagaze crawl --url http://localhost:3000     # your app's address
-```
-
-It follows the links from the start page, up to 50 pages unless you ask for more, and prints the broken ones, page errors
-and the path of a report with all screenshots.
+</details>
 
 ## What you get
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><b>Findings a developer can act on</b><br>Impact, steps to reproduce, expected and actual result, likely cause and suggested fix, sorted into "Fix before release" and "Polish and questions".</td>
+    <td width="50%" valign="top"><b>A list of known bugs</b><br>A file in your repo keeps every bug, so a report says which ones are new, which were there before, which are fixed and which came back.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Checks on every step</b><br>Accessibility (axe-core), console errors, failed requests and loading times. They warn, or fail the run if you want.</td>
+    <td valign="top"><b>A crawl of your site</b><br>Screenshots, broken links and page errors of the pages your links lead to, with nothing to write first.</td>
+  </tr>
+  <tr>
+    <td valign="top"><b>A plan before the run</b><br><code>qagaze plan</code> says what a run will test, what each flow does to your data, and which gaps your agent has noted.</td>
+    <td valign="top"><b>A dashboard on your machine</b><br><code>qagaze dashboard</code>: watch a run, set priorities, switch flows off and message your agent.</td>
+  </tr>
+</table>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
-    <img src="docs/images/dashboard-light.png" width="830" alt="The QAGaze dashboard: the run's verdict and summary, four flows with one that failed and its four step screenshots, a box to message the agent, and the list of what was done.">
+    <img src="docs/images/dashboard-light.png" width="860" alt="The QAGaze dashboard: the run's verdict and summary, four flows with one that failed and its four step screenshots, a box to message the agent, and the list of what was done.">
   </picture>
 </p>
 
-- **A report** with the impact, steps, expected and actual result, likely cause and fix of each finding, in two groups: "Fix
-  before release" and "Polish and questions".
-- **A dashboard** (`qagaze dashboard`, pictured): a page on your own machine to watch a run, set priorities, switch flows off
-  and message your agent.
-- **A bug ledger in your repo** that tells new bugs from recurring, regressed and fixed ones. What you called intended or a
-  false positive stays off the list.
-- **A plan** (`qagaze plan`): what a run will test, what each flow does to your data, and what nothing covers yet.
-- **Checks on every step:** accessibility (axe-core), console errors, failed requests and loading times. They warn, or fail
-  the run if you want.
+QAGaze keeps its files in `qagaze/` in your repo, and "Start QA" adds a short pointer to them to your `AGENTS.md` and
+`CLAUDE.md`. Commit both, and your team shares the flows, scripts and known bugs. Test accounts (`.env.qa`) and reports stay
+out of git.
 
-## What it guarantees
+## What you can rely on
 
-- **Pass or fail is a fact, not an opinion.** A failed scripted check fails the run, and `qagaze report` refuses an agent's
-  "pass" on top of it. A run in which every flow was skipped says `NOTHING TESTED`.
-- **A green script did what you wrote.** Each numbered step of a flow is exactly one step of its script (helper steps start
-  with `setup:`); otherwise the script counts as `drift` and is skipped as *not built*. After a pass the agent compares each
-  screenshot with your step and records `matches_spec: yes` or `no`. One `no` rules out a pass.
-- **QA doesn't fix its own tests.** In a QA run the scripts are frozen. One that broke is reported as *needs rebuild*, and
-  the report warns if `scripts changed during the run`.
+- **The agent can't turn a failure into a pass.** If a scripted check fails, the run fails, and `qagaze report` refuses a
+  "pass". If all checks pass, the agent can still fail the run for what it sees in the screenshots. If every flow was
+  skipped, the run says `NOTHING TESTED`.
+- **A script has to follow your steps.** Every numbered step has exactly one step in the script, in the same order. If not,
+  QAGaze skips the script and says so. If the agent finds that a screenshot doesn't match your step, the run can't pass.
+- **QA doesn't fix its own tests.** During "run QA" the scripts are frozen. One that no longer fits the app is reported, not
+  quietly changed.
 - **A bug closes only on evidence:** the check that found it passes again, or the agent looked for it and it was gone.
-- **Your app doesn't keep running.** If QAGaze started it, QAGaze stops it, also after a crash or Ctrl-C.
-- **Secrets stay out of the reports.** The secret values of `.env.qa` and common kinds of tokens are replaced in every text
-  file and trace, and in the findings the bug ledger keeps. Password fields are blacked out in screenshots. The guide says
-  [what that can't cover](docs/GUIDE.md#secrets).
+- **QAGaze stops what it started.** If it started your app, it stops it at the end, also after a crash or Ctrl-C. An app that
+  was already running stays up.
+- **Known secrets are removed from the reports.** The secret values of `.env.qa` and common kinds of tokens are replaced in
+  text files and traces, and password fields are blacked out in screenshots. A secret that your app shows elsewhere on a page
+  is still in the screenshot. The guide has [the details](docs/GUIDE.md#secrets).
 
-## How much QA may change
+### How much QA may change
 
 One setting, `mode` in `qagaze/qa.config.json`:
 
@@ -186,17 +217,20 @@ One setting, `mode` in `qagaze/qa.config.json`:
 | `standard` (default) | also create, change and delete their own test data through the app |
 | `full` | also sign up test accounts, or seed and reset a local database with your repo's own tools |
 
-The mode goes by what each flow says it does (`data: read`, `write` or `setup`). It chooses flows; it doesn't lock anything.
-The agent's playbook rules out production in every mode.
+Each flow says what it does to data (`read`, `write` or `setup`), and the mode decides which of them run. It's a choice, not a
+lock: a script that is labelled `read` and changes data anyway isn't stopped. Your agent is told never to test production,
+but nothing blocks it, so give it a test copy of your app.
 
 ## Commands
 
 Your agent runs them; you can too. Every option is in [the guide](docs/GUIDE.md#8-commands) and in `qagaze <command> --help`.
 
 <details>
-<summary>All commands</summary>
+<summary><b>All commands</b></summary>
 
-| Command | |
+<br>
+
+| Command | What it does |
 |---|---|
 | `qagaze init` | create `qagaze/` in this repo |
 | `qagaze discover` | list local ports that answer HTTP, to find your app |
@@ -206,7 +240,7 @@ Your agent runs them; you can too. Every option is in [the guide](docs/GUIDE.md#
 | `qagaze stamp <id>` | mark a script as written from its flow; refuses one that doesn't follow it |
 | `qagaze plan` | what a run would test and skip, and what it needs from you |
 | `qagaze run` | start the app, run the scripts, collect the evidence (`--strict` for CI, `--fail-fast` while building) |
-| `qagaze crawl` | open every linked page: screenshots, broken links, page errors |
+| `qagaze crawl` | follow the links from the start page: screenshots, broken links, page errors |
 | `qagaze watch` | what a run is doing; `qagaze watch latest --follow` prints each step as it ends |
 | `qagaze stop` | end the running flow; `qagaze stop latest --all` ends the whole run |
 | `qagaze report` | check the agent's judgments, build `report.html`, update the bug ledger |
@@ -227,17 +261,19 @@ Your agent runs them; you can too. Every option is in [the guide](docs/GUIDE.md#
 ## Limits
 
 - Chromium-based browsers only: Chrome, Chromium, Edge, Brave. No Firefox or Safari.
-- Developed and tested on Linux. The installer and the `qagaze` command are shell scripts; Windows is untested.
+- Developed and tested on Linux. macOS should work but is untested. The installer and the `qagaze` command are shell scripts,
+  so Windows would need WSL, which is untested too.
 - Scripts use Playwright's `page` and `expect`, but not its test runner: no `test()` blocks, no `toHaveScreenshot`.
-- `qagaze crawl` never signs in, and it names collapsed menus instead of opening them.
+- `qagaze crawl` never signs in and doesn't open collapsed menus, so it can miss the pages behind them. It lists those menus,
+  and you can add the pages with `--start`.
 - No video. Flows that failed keep a Playwright trace, which `npx playwright show-trace` opens.
 - The verdict is as good as the agent that looks at the screenshots. The scripted checks don't depend on it.
 
-## More
+## Learn more
 
 - [Guide](docs/GUIDE.md): setup, writing flows, reading the report, configuration, CI, troubleshooting
 - [Playbook](templates/qagaze/AGENTS.md) and [handbook](templates/qagaze/PRACTICES.md): what your agent follows
-- [Changelog](CHANGELOG.md)
-- [Contributing](CONTRIBUTING.md), and [how to report a bug](CONTRIBUTING.md#report-a-bug)
+- [Contributing](CONTRIBUTING.md): how to work on QAGaze, and [how to report a bug](CONTRIBUTING.md#report-a-bug)
+- [Changelog](CHANGELOG.md): what changed in each version
 
-[MIT licence](LICENSE)
+<p align="center"><sub><a href="LICENSE">MIT licence</a></sub></p>
