@@ -71,9 +71,11 @@ const sitePages = {
     const banner = `<div id="banner" style="height:280px;background:#ffe9a8;padding:20px;box-sizing:border-box">New: weekly reviews are here.</div>`;
     const article = `<article><h1>Hello, week</h1>${paras(8)}<p><a href="/blog">All posts</a></p></article>`;
     if (!bug("layout-shift")) return page("Hello, week", banner + article);
-    // Inserted after load with no space reserved, so the whole article jumps down 280px.
+    // Inserted after load with no space reserved, so the whole article jumps down 280px. Two frames later at least:
+    // on a busy machine the page may not have been painted yet, and what nobody saw can't jump.
     return page("Hello, week", `${article}
-<script>addEventListener("load", () => setTimeout(() => document.querySelector("main").insertAdjacentHTML("afterbegin", ${JSON.stringify(banner)}), 300));</script>`);
+<script>const shift = () => document.querySelector("main").insertAdjacentHTML("afterbegin", ${JSON.stringify(banner)});
+addEventListener("load", () => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(shift)), 300));</script>`);
   },
   "/contact": () =>
     page("Contact", `<h1>Contact</h1><form method="post" action="/contact">

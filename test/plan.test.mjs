@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
+import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { playwrightChromium } from "../src/run.mjs";
@@ -32,6 +32,7 @@ test("plan: the mode decides which flows run; missing names, unbuilt and switche
   let p = plan();
   assert.equal(p.mode, "standard");
   assert.deepEqual(p.ids, ["edit", "look"]);
+  assert.deepEqual(p.run.map((f) => f.syntaxError), [null, null]);
   assert.match(p.why.signup, /full/);
   assert.match(p.why.later, /not built/);
   assert.match(p.why.billing, /STRIPE_TEST_KEY/);
@@ -58,6 +59,47 @@ test("plan: the mode decides which flows run; missing names, unbuilt and switche
   cfg((c) => ({ ...c, disabled: ["edit"] }));
   assert.equal(qa("flows", "--enable", "edit").code, 2, "a broken config is a usage error, not overwritten");
   assert.deepEqual(cfg().disabled, ["edit"]);
+});
+
+test("plan: a script Node can't parse is named: its flow will fail", () => {
+  const { qa, qaDir, plan } = withFlows();
+  const script = path.join(qaDir, "scripts", "edit.flow.mjs");
+  writeFileSync(script, `${readFileSync(script, "utf8")}const x = ;\n`);
+  assert.equal(plan("--only", "edit").run[0].syntaxError, "scripts/edit.flow.mjs:6: Unexpected token ';'");
+  assert.match(qa("plan", "--only", "edit").out, /it will fail, its script is broken: scripts\/edit\.flow\.mjs:6: Unexpected token ';'/);
+});
+
+test("plan: a script without a spec is listed; --only runs it, --build can't write it", () => {
+  const { qaDir, plan } = withFlows();
+  writeFileSync(path.join(qaDir, "scripts", "orphan.flow.mjs"), "export default 1;\n");
+  assert.equal(plan().why.orphan, "not built: no flows/orphan.md");
+  assert.ok(!plan().unlabelled.includes("orphan"), "there's no flow file to add data: to");
+  assert.equal(plan("--build").why.orphan, "not built: no flows/orphan.md");
+  assert.deepEqual(plan("--only", "orphan").ids, ["orphan"]);
+});
+
+test("plan: what a mode unblocks next, a warning for writes on a shared URL, whole labels in the gaps", () => {
+  const { qaDir, flow, cfg, plan } = withFlows();
+  flow("welcome", "data: read\nafter: [signup]");
+  flow("refund", "data: read\nafter: [welcome, billing]");
+  const p = plan();
+  assert.equal(p.why.welcome, "runs after signup, which won't run");
+  assert.ok(p.needs.some((n) => n.startsWith("mode full to run signup, and then welcome (")), JSON.stringify(p.needs));
+
+  const shared = "http://staging.invalid";
+  assert.match(plan("--url", shared).modeWarning, /isn't local: edit will create, change and delete data there/);
+  assert.equal(plan("--url", shared, "--mode", "read-only").modeWarning, null);
+  assert.equal(plan("--url", shared, "--only", "look").modeWarning, null, "nothing here writes");
+  assert.equal(p.modeWarning, null, "a local app");
+
+  writeFileSync(path.join(qaDir, "knowledge", "app.md"), "- `/orders/:id`: list, refund; not yet: another user's order\r\n- Billing (Stripe): not yet: invoices\r\n- **Settings** `/a/:id` page: not covered: avatar\r\n");
+  assert.deepEqual(plan().gaps, ["/orders/:id: another user's order", "Billing: invoices", "**Settings** /a/:id page: avatar"]);
+
+  // A flow that restarts the app without a way to do it stops the run, so it stops the plan too; not when it's left out.
+  flow("reboot", "data: read\nrestart: before");
+  assert.throws(() => plan(), /restart: before/);
+  cfg((c) => ({ ...c, disabled: { reboot: "" } }));
+  assert.match(plan().why.reboot, /switched off/);
 });
 
 test("run: does what the plan says; --url restarts nothing; a run that tested nothing says so", { skip: !ready && "no Chromium installed", timeout: 120_000 }, async () => {
@@ -95,6 +137,18 @@ test("run: does what the plan says; --url restarts nothing; a run that tested no
     assert.match(b.out, /Nothing was tested/);
     assert.match(readFileSync(path.join(b.dir, "summary.md"), "utf8"), /Nothing was tested/);
     assert.match(readFileSync(path.join(b.dir, "report.html"), "utf8"), /Nothing was tested/);
+    assert.match(b.out, /NOTHING TESTED/);
+    assert.doesNotMatch(b.out, /GATE PASSED/);
+    // Nothing to run: the app isn't needed either. CI can ask for a red build.
+    flow("later");
+    const strict = await run("--mode", "read-only", "--strict", "--url", "http://127.0.0.1:1");
+    assert.equal(strict.code, 1, strict.out);
+    assert.match(strict.out, /NOTHING TESTED/);
+
+    // Compared with the last run that ran the flow, not with the two that skipped it.
+    assert.equal(qa("flows", "--enable", "look").code, 0);
+    const c = await run("--mode", "read-only");
+    assert.equal(c.r.run.previousRun, path.basename(a.dir), c.out);
   } finally {
     app.close();
   }

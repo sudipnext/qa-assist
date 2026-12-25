@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -11,10 +11,10 @@ import { fileURLToPath } from "node:url";
 import { pidAlive } from "../src/live.mjs";
 import { playwrightChromium } from "../src/run.mjs";
 import { findBrowser } from "../src/util.mjs";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qagaze.mjs");
-const RUNTIME = path.join(here, "..", "runtime", "qa.mjs");
 const posix = process.platform !== "win32";
 const noBrowser = !((await playwrightChromium()) || findBrowser({})) && "no Chromium installed";
 const skip = (!posix && "posix only") || noBrowser;
@@ -103,6 +103,50 @@ async function setup(flows) {
   return { repo, qaDir, latest, close: () => server.close() };
 }
 
+test("watch latest --follow right after starting a run waits for it instead of showing the run before", { skip: !posix && "posix only", timeout: 30_000 }, async (t) => {
+  const repo = mkdtempSync(path.join(os.tmpdir(), "qagaze-watch-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const reports = path.join(repo, "qagaze", "reports");
+  mkdirSync(reports, { recursive: true });
+  writeFileSync(path.join(repo, "qagaze", "qa.config.json"), "{}");
+  const makeRun = (id, lines, pid) => {
+    const dir = path.join(reports, "runs", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "live.jsonl"), lines.map((l) => JSON.stringify(l) + "\n").join(""));
+    writeFileSync(path.join(dir, "live.md"), `# Live: ${id}\n`);
+    if (pid) writeFileSync(path.join(dir, "runner.pid"), String(pid));
+    rmSync(path.join(reports, "latest"), { force: true });
+    symlinkSync(path.join("runs", id), path.join(reports, "latest"));
+    return dir;
+  };
+  const gate = { status: "passed", passed: 1, failed: 0, skipped: 0 };
+  const old = makeRun("20261224-100000-old", [{ type: "run-end", status: "finished", gate }]);
+  const watch = cli(repo, ["watch", "latest", "--follow"]);
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(watch.out, "", "still waiting");
+  const dir = makeRun("20261224-100100-new", [], process.pid);
+  await waitFor(() => watch.out.includes("following"), "watch to find the new run");
+  appendFileSync(path.join(dir, "live.jsonl"), `${JSON.stringify({ type: "run-end", status: "finished", gate })}\n`);
+  assert.equal(await watch.done, 0, watch.out);
+  assert.match(watch.out, /^# Live: 20261224-100100-new/);
+  assert.ok(!watch.out.includes("-old"));
+
+  // A run dir given by name doesn't wait.
+  const t0 = Date.now();
+  assert.equal((await run(repo, "watch", old, "--follow")).code, 0);
+  assert.ok(Date.now() - t0 < 4000);
+
+  // With results.json there the run still goes on (its files are being redacted), until its runner is gone.
+  const runner = spawn("sleep", ["30"]);
+  const last = makeRun("20261224-100200-last", [], runner.pid);
+  writeFileSync(path.join(last, "results.json"), "{}");
+  const end = cli(repo, ["watch", last, "--follow"]);
+  await waitFor(() => end.out.includes("following"), "watch to follow it");
+  runner.kill();
+  assert.equal(await end.done, 0, end.out);
+  assert.match(end.out, /run finished/);
+});
+
 test("live: steps reach live.jsonl, live.md and stdout while the flow runs; watch exit codes", { skip, timeout: 90_000 }, async () => {
   const hold = path.join(os.tmpdir(), `qagaze-hold-${process.pid}-${Date.now()}`);
   const t = await setup({ slow: { steps: [{ name: "open", delay: 150 }, { name: "save", delay: 150 }], note: "password is $QA_PASSWORD", hold } });
@@ -117,8 +161,8 @@ test("live: steps reach live.jsonl, live.md and stdout while the flow runs; watc
     assert.equal(running.flow, "slow");
     assert.ok(pidAlive(running.pid));
     assert.ok(!existsSync(path.join(runDir, "results.json")));
-    await waitFor(() => r.out.includes("✓ 02 2. save"), "stdout step line");
-    assert.match(r.out, /▶ slow\n {2}✓ 01 1\. open \d+\.\ds\n {2}✓ 02 2\. save/);
+    await waitFor(() => r.out.includes("✓ 2. save"), "stdout step line");
+    assert.match(r.out, /▶ slow\n {2}✓ 1\. open \d+\.\ds\n {2}✓ 2\. save/);
     const ev = events(runDir);
     assert.deepEqual(ev.filter((e) => e.type.startsWith("step")).map((e) => `${e.type}:${e.index}`), ["step-start:1", "step-end:1", "step-start:2", "step-end:2"]);
     assert.ok(ev.some((e) => e.type === "note" && e.text === "fail-fast=1"), "--fail-fast reaches the script as QA_FAIL_FAST=1");
@@ -128,7 +172,7 @@ test("live: steps reach live.jsonl, live.md and stdout while the flow runs; watc
     const md = read(path.join(runDir, "live.md"));
     assert.match(md, /Status: \*\*running\*\*/);
     assert.match(md, /Flow: slow \(1\/1\)/);
-    assert.match(md, /Step: 02 2\. save passed/);
+    assert.match(md, /Step: 2\. save passed/);
     assert.ok(md.includes(`Newest screenshot: ${path.join(runDir, "screens/slow/02-2-save.jpg")}`));
 
     const still = await run(t.repo, "watch", "latest");
@@ -222,7 +266,6 @@ test("frozen scripts: a QA run skips unbuilt flows (never refuses); --strict fai
       ["skipped", "not built"],
     ]);
     assert.equal(byId.c.script, null);
-    assert.deepEqual(r.notRun, []);
     assert.deepEqual(r.run.notBuilt, ["b", "c", "d"]);
     assert.deepEqual(r.gate, { ...r.gate, status: "passed", unbuilt: 3, strict: false });
     assert.equal(r.run.frozen, true, "skipped unbuilt flows don't make a run unfrozen");
@@ -294,8 +337,8 @@ test("--env: passed to the script and recorded; secret-looking and reserved keys
     };
     await refused(["--only", "a", "--env", "OPENAI_API_KEY=sk-123"], /--env OPENAI_API_KEY: looks like a secret.*\.env\.qa/);
     for (const k of ["ADMIN_PASSWORD", "GH_TOKEN", "CLIENT_SECRET"]) await refused(["--only", "a", "--env", `${k}=x`], /looks like a secret/);
-    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: set by QAGaze itself/);
-    await refused(["--only", "a", "--env", "QA_BROWSER_PATH=/bin/false"], /set by QAGaze itself/);
+    await refused(["--only", "a", "--env", "QA_RUN_DIR=/tmp"], /--env QA_RUN_DIR: names that start with QA_ are QAGaze's own.*like TEST_RUN_DIR/);
+    await refused(["--only", "a", "--env", "QA_ROLE=admin"], /like TEST_ROLE/);
     await refused(["--only", "a", "--env", "no-equals"], /expected KEY=VALUE/);
     // A QA run (no --only, or several ids) never takes a reuse switch.
     await refused(["--env", "QA_REUSE_DECK=d1"], /--env QA_REUSE_DECK: a reuse switch is for building one flow \(--only <id>\)/);

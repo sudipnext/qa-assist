@@ -1,11 +1,10 @@
 {
   "name": "qagaze",
-  "version": "0.6.0",
-  "description": "QAGaze: AI-driven QA for web apps: Playwright flows, crawl, accessibility, budgets, and a bug ledger that remembers",
+  "version": "0.7.0",
+  "description": "Plain-language QA for web apps: your coding agent writes Playwright scripts, runs them, looks at every screenshot and reports the bugs",
   "type": "module",
   "bin": {
-    "qagaze": "bin/qagaze.mjs",
-    "qa-assist": "bin/qa-assist.mjs"
+    "qagaze": "bin/qagaze.mjs"
   },
   "files": [
     "bin",
@@ -26,13 +25,20 @@
   "keywords": [
     "qagaze",
     "qa",
+    "qa-automation",
+    "testing",
+    "e2e",
+    "end-to-end-testing",
     "playwright",
     "browser-testing",
-    "e2e",
+    "regression-testing",
+    "accessibility",
+    "crawler",
+    "bug-tracking",
     "ai-agent",
     "claude-code",
     "codex",
-    "visual-testing"
+    "cli"
   ],
   "license": "MIT",
   "repository": {

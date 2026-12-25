@@ -2,27 +2,27 @@
 // (runtime/crawl.flow.mjs) under the same harness. Findings without hand-written flows: every
 // reachable page gets a step with a screenshot, and broken links, error pages and uncaught page
 // errors fail the gate. Writes a normal run dir (run.kind "crawl", flow id "crawl").
-import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { captureLogs, ensureApp, stopApp } from "./app.mjs";
-import { buildRunOutputs } from "./collect.mjs";
-import { clearRunFiles, flowLine, killTree, LiveLog } from "./live.mjs";
-import { crawlLine, gateCounts, timingLine } from "./report.mjs";
-import { currentHarnessPid, engineVersion, readLatest, relinkLatest, resolveBrowser, runFlow } from "./run.mjs";
-import { scrubDir, scrubText } from "./scrub.mjs";
-import { c, displayCheck, findQaDir, git, loadConfig, parseArgs, parseEnvFile, PKG, PKG_ROOT, resolveHeaded, secretValues, stamp, UsageError, withUrl } from "./util.mjs";
+import { joinUrl } from "./app.mjs";
+import { parseDuration } from "./flows.mjs";
+import { durationMs, endRun, readSetup, runFlows, startRun } from "./run.mjs";
+import { scrubValue } from "./scrub.mjs";
+import { c, CONFIG, parseArgs, PKG_ROOT, UsageError } from "./util.mjs";
 
 export const CRAWL_SCRIPT = path.join(PKG_ROOT, "runtime", "crawl.flow.mjs");
-export const DEFAULT_EXCLUDE = "(logout|log-out|signout|sign-out|delete|remove)";
-export const CRAWL_DEFAULTS = { start: "/", depth: 3, maxPages: 50, settleMs: 5000, include: [], exclude: [DEFAULT_EXCLUDE] };
+export const CRAWL_DEFAULTS = CONFIG.crawl;
+export const DEFAULT_EXCLUDE = CRAWL_DEFAULTS.exclude[0];
 
 export const CRAWL_HELP = `qagaze crawl [options]
 
 Visit every page reachable from the start page (same-origin <a href> links, breadth-first), one
-step per page with a screenshot and the usual evidence (console errors, failed requests, text).
+step per page with its screenshots (a tall page has one per screen, at most 6) and the usual
+evidence (console errors, failed requests, text).
 No flow scripts needed. Signed out: it never logs in.
 
-  --start <path>       where to start (default /)
+  --start <path>       where to start (default /; under the base URL's own path when it has one),
+                       repeatable: \`--start / --start /settings\` also visits a page that no link
+                       leads to
   --depth <n>          link depth from the start page (default 3)
   --max-pages <n>      stop after this many pages (default 50)
   --include <regex>    only follow links whose path matches, repeatable
@@ -30,21 +30,29 @@ No flow scripts needed. Signed out: it never logs in.
                        ${DEFAULT_EXCLUDE} (keep logout in yours)
   --url <base>, --headed / --headless, --skip-start, --keep-app   as for \`qagaze run\`
 
-Settings: flags, else qa.config.json "crawl": { "start", "depth", "maxPages", "include",
-"exclude" } (regex strings, matched case-insensitively against path + query), else the defaults.
-A page that still looks unfinished once its requests settle (nothing in its main area, a spinner,
-"Loading…") gets up to "settleMs" more (config only, default 5000; 0 = don't wait).
+Settings: flags, else qa.config.json "crawl": { "start" (a path or a list), "depth", "maxPages",
+"include", "exclude" } (regex strings, matched case-insensitively against path + query), else the
+defaults. Config only: "settleMs", how much longer a page gets that still looks unfinished once its
+requests settle (nothing in its main area, a spinner, "Loading…"; default 5000, 0 = don't wait), and
+"timeout" for the whole crawl (like "20m"; default 15 s a page, at least "flowTimeout").
 
-Not visited but listed: other origins (external), excluded paths, links past --depth or
---max-pages, more than 5 query variants of one path, non-HTML files. #fragments are the same page.
+Not visited but listed: other origins (external), pages outside the base URL's own path, excluded
+paths, links past --depth or --max-pages, more than 5 query variants of one path. #fragments are the
+same page. Files (a PDF, an image) aren't opened, only asked for (HEAD): one that isn't there is a
+broken link.
+Links that turn out to be no page to judge are skipped steps, listed too: downloads, JSON, redirects
+to another site, out of the base URL's own path or to a page already visited (the sign-in page).
 
-Gate: fails on a page that answers >= 400 or doesn't load (a broken link), and on an uncaught
-page error. Console errors and failed sub-requests are recorded and listed, not gated.
+Gate: fails on a page that answers >= 400 or doesn't load (a broken link), on an uncaught page
+error, on a page that stops responding, and when no page was crawled at all. Listed, not gated:
+console errors, failed sub-requests, and pages that answer 200 but show the app's "not found" page.
+Collapsed menus in the navigation are named, not opened: pages behind them need a --start.
 
 The run dir is a normal one (flow id \`crawl\`): results.json has a \`crawl\` section (pages,
-brokenLinks, external, skipped); \`qagaze report\`, judgments.json, watch and stop work as for run.
+brokenLinks, files, external, skipped, menus); \`qagaze report\`, judgments.json, watch and stop work as for run.
 
-Exit: 0 gate passed, 1 gate failed or stopped, 2 usage/config, 3 app not reachable.`;
+Exit: 0 gate passed, 1 gate failed or stopped, 2 usage/config or another run is going in this repo,
+3 app not reachable.`;
 
 /** Crawl settings: flags > qa.config.json `crawl` > defaults. Throws UsageError on bad values. */
 export function crawlSettings(args = {}, cfg = {}) {
@@ -68,10 +76,10 @@ export function crawlSettings(args = {}, cfg = {}) {
     }
     return arr;
   };
-  const start = args.start ?? cfg.start ?? CRAWL_DEFAULTS.start;
-  if (typeof start !== "string" || !start) throw new UsageError("crawl start: expected a path like /");
+  const starts = [args.start ?? cfg.start ?? CRAWL_DEFAULTS.start].flat();
+  if (!starts.length || starts.some((s) => typeof s !== "string" || !s)) throw new UsageError("crawl start: expected a path like /, or a list of paths");
   return {
-    start,
+    start: starts.length === 1 ? starts[0] : starts,
     depth: int("--depth", args.depth, 0) ?? int("crawl.depth", cfg.depth, 0) ?? CRAWL_DEFAULTS.depth,
     maxPages: int("--max-pages", args["max-pages"], 1) ?? int("crawl.maxPages", cfg.maxPages, 1) ?? CRAWL_DEFAULTS.maxPages,
     settleMs: int("crawl.settleMs", cfg.settleMs, 0) ?? CRAWL_DEFAULTS.settleMs,
@@ -80,127 +88,84 @@ export function crawlSettings(args = {}, cfg = {}) {
   };
 }
 
-export async function cmdCrawl(argv) {
-  const args = parseArgs(argv, { start: "string", depth: "string", "max-pages": "string", include: "multi", exclude: "multi", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", url: "string", help: "bool" });
-  if (args.help) return console.log(CRAWL_HELP), 0;
-  if (args.headed && args.headless) throw new UsageError("--headed and --headless: pick one");
-  if (args._.length) throw new UsageError(`unexpected argument: ${args._[0]} (use --start <path>)`);
-  const qaDir = findQaDir();
-  const repoDir = path.dirname(qaDir);
-  const config = withUrl(loadConfig(qaDir), args.url);
-  const settings = crawlSettings(args, config.crawl);
-  try {
-    if (new URL(settings.start, config.app.baseUrl).origin !== new URL(config.app.baseUrl).origin) throw new Error("other origin");
-  } catch {
-    throw new UsageError(`--start ${settings.start}: must be a path on ${config.app.baseUrl}`);
-  }
-
-  const envFile = parseEnvFile(path.join(qaDir, ".env.qa"));
-  const secrets = secretValues(envFile, config);
-  const headed = resolveHeaded({ args, config, envFile });
-  const display = headed ? displayCheck({ env: { ...process.env, ...envFile } }) : null;
-  if (display && !display.ok) console.log(c.yellow(`warning: ${display.message}; ${display.fix}`));
-  const browser = await resolveBrowser(config);
-  const sha = git(["rev-parse", "--short", "HEAD"], repoDir);
-  const runId = `${stamp()}-${sha ?? "nogit"}`;
-  const reportsDir = path.join(qaDir, "reports");
-  const runDir = path.join(reportsDir, "runs", runId);
-  mkdirSync(path.join(runDir, "logs"), { recursive: true });
-  const live = new LiveLog(runDir, { runId, secrets, total: 1 });
-  const previousRun = readLatest(reportsDir);
-  relinkLatest(reportsDir, runId);
-
-  const startedAt = new Date();
-  const run = {
-    id: runId,
-    kind: "crawl",
-    startedAt: startedAt.toISOString(),
-    repo: path.basename(repoDir),
-    branch: git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir),
-    sha: git(["rev-parse", "HEAD"], repoDir),
-    dirty: git(["status", "--porcelain"], repoDir) ? true : sha ? false : null,
-    baseUrl: config.app.baseUrl,
-    tool: PKG.version,
-    engine: engineVersion(),
-    browser: browser.path ?? "playwright chromium",
-    previousRun,
-    restarts: [],
-    flags: { headed, crawl: settings },
-    // The same automatic checks and page budgets as `run`: every crawled page is a step.
-    checks: config.checks,
-    budgets: config.budgets,
-    scripts: {},
-    unbuilt: [],
-    notBuilt: [],
-    env: {},
-    reuse: false,
-  };
-  console.log(`run dir: ${runDir}`);
-  console.log(c.dim(`crawl ${settings.start} · depth ${settings.depth} · max ${settings.maxPages} pages${settings.include.length ? ` · include ${settings.include.join(", ")}` : ""} · exclude ${settings.exclude.join(", ") || "nothing"}`));
-  const onSignal = (sig) => {
-    const pid = currentHarnessPid();
-    if (pid) killTree(pid, "SIGTERM");
-    process.exit(sig === "SIGINT" ? 130 : 143);
-  };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
-
-  const flow = { id: "crawl", title: "Crawl", tags: ["crawl"], script: CRAWL_SCRIPT, spec: null, state: "built-in", specSteps: [], timeout: config.crawl?.timeout };
-  let app;
-  let appStartMs = null;
-  let exitCode = 0;
-  const results = [];
-  try {
-    const appStarted = Date.now();
-    app = await ensureApp(config, qaDir, runDir, { skipStart: args["skip-start"] });
-    appStartMs = Date.now() - appStarted;
-    live.flowBegin(flow, 1);
-    console.log(`${c.dim("▶")} crawl`);
-    const extraEnv = { QA_CRAWL: JSON.stringify({ ...settings, ignoreRequests: config.ignoreRequests }) };
-    const r = await runFlow(flow, { qaDir, runDir, config, envFile, extraEnv, secrets, browserPath: browser.path, headed, display, failFast: false, live });
-    r.script = "(built-in) crawl";
-    results.push(r);
-    live.flowResult(r);
-    console.log(scrubText(flowLine({ flow: r.id, status: r.status, ms: r.ms, error: r.error }), secrets).text);
-  } catch (e) {
-    if (e.code === 3) {
-      console.error(c.red(e.message));
-      exitCode = 3;
-    } else throw e;
-  } finally {
-    captureLogs(config, qaDir, runDir);
-    if (!args["keep-app"]) stopApp(config, qaDir, app);
-    process.off("SIGINT", onSignal);
-    process.off("SIGTERM", onSignal);
-  }
-
-  run.finishedAt = new Date().toISOString();
-  run.durationMs = Date.now() - startedAt.getTime();
-  run.timing = { totalMs: run.durationMs, appStartMs, restartsMs: 0, flows: results.map((r) => ({ id: r.id, status: r.status, ms: r.ms })) };
-  run.frozen = null; // not applicable: no repo scripts, the crawl script ships with qagaze
-  run.changedDuringRun = [];
-  const crawl = crawlFromEvents(results[0]?.events ?? [], settings);
-  const out = buildRunOutputs({ runDir, run, flows: results, notRun: [], appFailed: exitCode === 3, ignoreRequests: config.ignoreRequests, crawl });
-  live.runEnd(out.gate);
-  clearRunFiles(runDir);
-  const scrub = scrubDir(runDir, secrets);
-  if (scrub.redactions) console.log(c.yellow(`scrub: redacted ${scrub.redactions} secret occurrence(s) in ${scrub.files} file(s)`));
-
-  console.log(`\n${out.gate.status === "passed" ? c.green("GATE PASSED") : c.red(`GATE ${out.gate.status.toUpperCase()}`)}  ${gateCounts(out.gate)}`);
-  if (crawl) console.log(`crawl:   ${crawlLine(crawl)}`);
-  console.log(`time:    ${timingLine(run.timing)}`);
-  console.log(`report:  ${path.join(runDir, "report.html")}`);
-  console.log(`review:  ${path.join(runDir, "review.md")}  (agent: judge every page, then write judgments.json and run \`qagaze report\`)`);
-  if (exitCode) return exitCode;
-  return out.gate.status === "passed" ? 0 : 1;
+/** The time limit of a whole crawl: crawl.timeout, else 15 s a page, at least flowTimeout. */
+export function crawlTimeout(config, maxPages) {
+  const set = config.crawl?.timeout;
+  if (set !== undefined && parseDuration(set) === null) throw new UsageError(`crawl.timeout: expected a duration like "20m", got ${JSON.stringify(set)}`);
+  return set ?? `${Math.max(durationMs(config.flowTimeout), maxPages * 15_000) / 1000}s`;
 }
 
-/** The crawl section of results.json from the harness events: the final `crawl` event, else the pages seen so far. */
+export async function cmdCrawl(argv) {
+  const args = parseArgs(argv, { start: "multi", depth: "string", "max-pages": "string", include: "multi", exclude: "multi", headed: "bool", headless: "bool", "skip-start": "bool", "keep-app": "bool", url: "string", help: "bool" }, { hint: () => "use --start <path>" });
+  if (args.help) return console.log(CRAWL_HELP), 0;
+  const setup = readSetup(args);
+  const { config, envFile } = setup;
+  const settings = crawlSettings(args, config.crawl);
+  const starts = [settings.start].flat().map((s) => {
+    try {
+      const start = new URL(joinUrl(config.app.baseUrl, s)); // under a base URL's own path, like env.url()
+      if (start.origin !== new URL(config.app.baseUrl).origin) throw new Error("other origin");
+      return start.pathname + start.search + start.hash;
+    } catch {
+      throw new UsageError(`--start ${s}: must be a path on ${config.app.baseUrl}`);
+    }
+  });
+  settings.start = starts.length === 1 ? starts[0] : starts;
+
+  // A run of one built-in flow, with the same automatic checks and page budgets: every crawled page is a step.
+  const flow = { id: "crawl", title: "Crawl", tags: ["crawl"], script: CRAWL_SCRIPT, spec: null, state: "built-in", after: [], timeout: crawlTimeout(config, settings.maxPages) };
+  const t = await startRun("crawl", args, setup, {
+    flows: [flow],
+    extraEnv: {
+      QA_CRAWL: JSON.stringify({ ...settings, ignoreRequests: config.ignoreRequests }),
+      // A crawl judges whole pages, so it keeps more of their text than a flow's step does.
+      QA_TEXT_LIMIT: envFile.QA_TEXT_LIMIT ?? process.env.QA_TEXT_LIMIT ?? "10000",
+    },
+    flags: { crawl: settings },
+    // frozen: not applicable, the crawl script ships with qagaze.
+    own: { scripts: {}, unbuilt: [], notBuilt: [], env: {}, reuse: false, frozen: null, changedDuringRun: [] },
+  });
+  console.log(c.dim(`crawl ${starts.join(", ")} · depth ${settings.depth} · max ${settings.maxPages} pages${settings.include.length ? ` · include ${settings.include.join(", ")}` : ""} · exclude ${settings.exclude.join(", ") || "nothing"}`));
+  await runFlows(t);
+  const [r] = t.results;
+  r.script = "(built-in) crawl";
+  return endRun(t, crawlFromEvents(r.events, scrubValue(settings, t.secrets)));
+}
+
+/**
+ * The crawl section of results.json from the harness events. Each `crawl` event has a page and what was new on it, so a crawl
+ * that was cut short (its time limit, `qagaze stop`) has its lists too, and the pages it knew of but didn't get to.
+ */
 export function crawlFromEvents(events, settings) {
-  const end = events.find((e) => e.type === "crawl");
-  if (end) return { settings: end.settings ?? settings, pages: end.pages ?? [], brokenLinks: end.brokenLinks ?? [], external: end.external ?? [], skipped: end.skipped ?? [] };
-  const pages = events.filter((e) => e.type === "crawl-page").map((e) => e.page);
-  if (!pages.length) return null;
-  const brokenLinks = pages.filter((p) => (p.status >= 400 || p.status === 0) && p.from).map((p) => ({ url: p.url, status: p.status, from: p.from }));
-  return { settings, pages, brokenLinks, external: [], skipped: [], partial: true };
+  const found = events.filter((e) => e.type === "crawl");
+  if (!found.length) return null;
+  const all = (list) => found.flatMap((e) => e[list] ?? []);
+  // The last word on each page: one that hangs after its step is sent again.
+  const pages = [...new Map(all("page").map((p) => [p.step, { ...p, ...problemCounts(p, events) }])).values()];
+  const skipped = all("skipped");
+  const done = new Set([...all("visited"), ...skipped.map((s) => s.url)]);
+  const left = all("queued").filter((q) => !done.has(q.url));
+  const { origin } = found.at(-1);
+  return {
+    settings,
+    pages,
+    brokenLinks: pages.filter((p) => (p.status >= 400 || p.status === 0) && p.from).map(({ url, status, from }) => ({ url, status, from })),
+    files: all("files"), // links to files that are there
+    external: all("external"),
+    skipped: [...skipped, ...left.map((q, i) => ({ ...q, reason: i ? "not reached: the crawl ended before it" : "not finished: the crawl ended here" }))],
+    menus: all("menus"),
+    ...(origin ? { origin } : {}),
+    ...(left.length ? { partial: true } : {}),
+  };
+}
+
+/** A crawled page's counts, from the evidence of its step. What the page itself says already isn't counted again: that it didn't answer, and its uncaught errors. */
+function problemCounts(page, events) {
+  const s = events.find((e) => e.type === "step" && e.index === page.step);
+  if (!s?.totals) return {};
+  const itself = s.failedRequests[0]?.status === page.status ? 1 : 0; // nothing is asked for before the page has answered
+  return {
+    consoleErrors: s.totals.consoleErrors - s.console.filter((m) => m.text.startsWith("[pageerror]")).length,
+    failedRequests: s.totals.failedRequests - itself,
+  };
 }

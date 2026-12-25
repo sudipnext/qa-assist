@@ -1,6 +1,7 @@
 // QA modes: how much a QA run may change, chosen once by the user (qa.config.json `mode`, or
 // `--mode` for one run). Each flow says what it does to data (front matter `data:`); a run skips
-// the flows its mode doesn't allow, so the user's choice holds whatever the scripts do.
+// the flows its mode doesn't allow. The mode goes by that label: it doesn't stop a script that writes
+// although its flow says `read`.
 //
 //   mode        runs flows with data:   meant for
 //   read-only   read                    a shared or deployed environment (staging), a first look
@@ -41,6 +42,7 @@ export function flowData(flow) {
 /** Why `mode` doesn't let this flow run, or null when it does. */
 export function modeBlocker(mode, flow) {
   const data = flowData(flow);
+  if (!DATA_LEVELS.includes(data)) return `\`data: ${data}\` is none of ${DATA_LEVELS.join(", ")}`;
   if (ALLOWS[mode].includes(data)) return null;
   const needs = data === "setup" ? "full" : "standard";
   return `mode ${mode}: this flow ${DATA_TEXT[data]} (data: ${data}${flow.data ? "" : ", the default"}); needs mode ${needs}`;
@@ -56,8 +58,11 @@ export function isLocalUrl(url) {
   }
 }
 
-/** A warning line when the mode is risky for where the app runs, else null. */
-export function modeWarning(mode, baseUrl) {
-  if (mode === "full" && !isLocalUrl(baseUrl)) return `mode full on ${baseUrl}, which isn't local: setup flows will sign up accounts and change data there`;
+/** A warning line when the mode is risky for where the app runs, else null. `flows`: the ones that will run. */
+export function modeWarning(mode, baseUrl, flows = []) {
+  if (isLocalUrl(baseUrl)) return null;
+  if (mode === "full") return `mode full on ${baseUrl}, which isn't local: setup flows will sign up accounts and change data there`;
+  const writes = flows.filter((f) => flowData(f) === "write").map((f) => f.id);
+  if (writes.length) return `mode ${mode} on ${baseUrl}, which isn't local: ${writes.join(", ")} will create, change and delete data there (--mode read-only only looks)`;
   return null;
 }

@@ -9,13 +9,14 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { listFlows } from "./flows.mjs";
-import { loadDecisions } from "./decisions.mjs";
-import { archiveDir, bugsDir, loadBugs } from "./knowledge.mjs";
-import { c, findQaDir, git, loadConfig, parseArgs, readJson, UsageError } from "./util.mjs";
+import { describeMatch, loadDecisions } from "./decisions.mjs";
+import { archiveDir, bugSeverity, bugsDir, compareBugs, findBug, loadBugs, triageMeta, withLedger } from "./knowledge.mjs";
+import { c, CONFIG, findQaDir, git, loadConfig, newestRuns, parseArgs, readJson, runIdTime, UsageError } from "./util.mjs";
 
-export const KNOWLEDGE_DEFAULTS = { recallLines: 150, recallLessons: 30, archiveAfterRuns: 10, lessonsMaxLines: 80 };
+export const KNOWLEDGE_DEFAULTS = CONFIG.knowledge;
 const OPEN = new Set(["open", "regressed"]);
-const SEVERITY = ["blocker", "major", "minor", "info"];
+/** The flow id every crawl runs under (`qagaze crawl`); it has no spec or script in the repo. */
+const CRAWL = { id: "crawl", title: "Crawl (built in)", spec: null, script: null };
 
 export function knowledgeDir(qaDir) {
   return path.join(qaDir, "knowledge");
@@ -32,20 +33,6 @@ export function knowledgeConfig(qaDir) {
 }
 
 // ------------------------------------------------------------------ layout (init / update)
-
-/**
- * NOTES.md became knowledge/lessons.md: rename it when lessons.md doesn't exist yet. Returns a line to
- * print, or null when there's nothing to do.
- */
-export function migrateNotes(qaDir) {
-  const notes = path.join(qaDir, "NOTES.md");
-  const lessons = path.join(knowledgeDir(qaDir), "lessons.md");
-  if (!existsSync(notes)) return null;
-  if (existsSync(lessons)) return "NOTES.md and knowledge/lessons.md both exist: left both; merge NOTES.md into lessons.md (and per-flow notes into knowledge/flows/<id>.md), then delete it";
-  mkdirSync(path.dirname(lessons), { recursive: true });
-  renameSync(notes, lessons);
-  return "NOTES.md → knowledge/lessons.md";
-}
 
 /** Create the knowledge files the template has and the repo lacks (never overwriting). Returns the created paths. */
 export function ensureKnowledge(qaDir, templateDir) {
@@ -70,6 +57,7 @@ export function ensureKnowledge(qaDir, templateDir) {
 
 /** Front matter of a note: `key: value`, `key: [a, b]` and `key:` followed by `- item` lines. */
 export function parseNote(text) {
+  text = text.replace(/^\uFEFF/, ""); // a byte order mark would hide the front matter
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!m) return { meta: {}, body: text };
   const meta = {};
@@ -85,14 +73,17 @@ export function parseNote(text) {
     if (!kv) continue;
     const v = kv[2].replace(/\s+#\s.*$/, "").trim();
     if (v === "") (meta[kv[1]] = []), (list = kv[1]);
-    else if (/^\[.*\]$/.test(v)) meta[kv[1]] = v.slice(1, -1).split(",").map(unquote).filter(Boolean);
+    else if (/^\[.*\]$/.test(v)) meta[kv[1]] = splitList(v.slice(1, -1)).map(unquote).filter(Boolean);
     else meta[kv[1]] = unquote(v);
   }
   return { meta, body: text.slice(m[0].length) };
 }
 
-const unquote = (s) => String(s).trim().replace(/^["']|["']$/g, "");
+const unquote = (s) => String(s).trim().replace(/^(["'])((?:(?!\1).)*)\1$/, "$2");
 const asList = (v) => (Array.isArray(v) ? v : v ? [String(v)] : []);
+
+/** Split `a, "b, c", *.{ts,tsx}` at its commas, not at the ones inside quotes or braces. */
+const splitList = (s) => s.match(/(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^,])+/g) ?? [];
 
 /** knowledge/flows/<id>.md files: Map id -> { id, file, rel, routes, files, body }. */
 export function loadFlowNotes(qaDir) {
@@ -134,7 +125,12 @@ function globRe(pattern, { route = false } = {}) {
   let re = "";
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
-    if (ch === "*" && pattern[i + 1] === "*") (re += ".*"), i++;
+    if (!route && pattern.startsWith("**/", i) && (i === 0 || pattern[i - 1] === "/")) (re += "(?:.*/)?"), (i += 2); // no folder in between is fine too
+    else if (!route && ch === "{" && pattern.indexOf("}", i) > i) {
+      const end = pattern.indexOf("}", i); // *.{ts,tsx}
+      re += `(?:${pattern.slice(i + 1, end).split(",").map((x) => globRe(x.trim())).join("|")})`;
+      i = end;
+    } else if (ch === "*" && pattern[i + 1] === "*") (re += ".*"), i++;
     else if (ch === "*") re += route ? ".*" : "[^/]*";
     else if (ch === "?" && !route) re += "[^/]";
     else if (route && ch === ":" && /[A-Za-z_]/.test(pattern[i + 1] ?? "")) {
@@ -167,12 +163,13 @@ export function routeMatches(pattern, route) {
   return p === r || r.startsWith(`${p}/`) || p.startsWith(`${r}/`);
 }
 
+const GLOB_RE = /[*?]|\{[^}]*,[^}]*\}/;
 /** Does a `files:` entry (a path, a directory, or a glob) cover this repo-relative file? */
 export function fileMatches(pattern, file) {
   const p = String(pattern).trim().replace(/^\.\//, "");
   const f = String(file).trim().replace(/^\.\//, "");
   if (!p) return false;
-  if (/[*?]/.test(p)) return new RegExp(`^${globRe(p)}$`).test(f);
+  if (GLOB_RE.test(p)) return new RegExp(`^${globRe(p)}$`).test(f);
   const dir = p.replace(/\/+$/, "");
   return f === dir || f.startsWith(`${dir}/`);
 }
@@ -199,7 +196,8 @@ function mentionsFile(text, file) {
 
 /**
  * Which flows a query covers. query: { flows: [ids] } | { routes: [paths] } | { files: [repo paths] }.
- * Front matter of knowledge/flows/<id>.md first, then routes / paths mentioned in the flow spec and script.
+ * Front matter of knowledge/flows/<id>.md first, then routes / paths mentioned in the flow spec and script, then
+ * the pages the flow's latest run was on.
  * Returns [{ id, title, by: [reasons] }] in flow order.
  */
 export function matchFlows(qaDir, query, { flows = listFlows(qaDir), notes = loadFlowNotes(qaDir) } = {}) {
@@ -217,6 +215,7 @@ export function matchFlows(qaDir, query, { flows = listFlows(qaDir), notes = loa
     }
     return texts.get(f.id);
   };
+  let visits = null; // read only when a route needs it
   for (const id of query.flows ?? []) {
     const f = flows.find((x) => x.id === id);
     if (f) hit(f, "named");
@@ -230,13 +229,14 @@ export function matchFlows(qaDir, query, { flows = listFlows(qaDir), notes = loa
         continue;
       }
       const t = textOf(f);
-      for (const [where, text] of [["spec", t.spec], ["script", t.script]]) {
-        const m = [...mentionedRoutes(text)].find((p) => routeMatches(p, route));
-        if (m) {
-          hit(f, `${where} mentions ${m}`);
-          break;
-        }
+      const m = [["spec", t.spec], ["script", t.script]].map(([where, text]) => [where, [...mentionedRoutes(text)].find((p) => routeMatches(p, route))]).find(([, p]) => p);
+      if (m) {
+        hit(f, `${m[0]} mentions ${m[1]}`);
+        continue;
       }
+      visits ??= latestVisits(qaDir, flows.map((x) => x.id));
+      const v = visits.get(f.id);
+      if (v?.routes.some((p) => routeMatches(p, route))) hit(f, `visited in ${v.run}`);
     }
   }
   for (const file of query.files ?? []) {
@@ -252,29 +252,22 @@ export function matchFlows(qaDir, query, { flows = listFlows(qaDir), notes = loa
       else if (mentionsFile(t.script, file)) hit(f, `script mentions ${file}`);
     }
   }
-  // Most certain first (named, then front matter, then spec, then script mentions): they get the room under the cap.
-  const certainty = (h) => Math.min(...h.by.map((b) => (b === "named" ? 0 : /^(routes|files):/.test(b) ? 1 : b.startsWith("spec") ? 2 : 3)));
+  // Most certain first (named, then front matter, then spec, then script mentions, then pages seen): they get the room under the cap.
+  const certainty = (h) => Math.min(...h.by.map((b) => (b === "named" ? 0 : /^(routes|files):/.test(b) ? 1 : b.startsWith("spec") ? 2 : b.startsWith("script") ? 3 : 4)));
   const order = new Map(flows.map((f, i) => [f.id, i]));
   return [...hits.values()].sort((a, b) => certainty(a) - certainty(b) || order.get(a.id) - order.get(b.id));
 }
 
 // ------------------------------------------------------------------ run history
 
-/** Run dirs under reports/runs that have a results.json, newest first (run ids start with the date). */
-export function runIds(qaDir) {
-  const dir = path.join(qaDir, "reports", "runs");
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((n) => existsSync(path.join(dir, n, "results.json")))
-    .sort()
-    .reverse();
-}
+/** The runs that have a results.json, newest first: [{ id, at }]. */
+const finishedRuns = (qaDir) => newestRuns(path.join(qaDir, "reports", "runs"));
 
 /** The last `n` results of each flow: Map id -> [{ run, date, gate, status, failed: [step names], build }]. */
 export function recentResults(qaDir, ids, n = 3) {
   const want = new Set(ids);
   const out = new Map(ids.map((id) => [id, []]));
-  for (const run of runIds(qaDir)) {
+  for (const { id: run } of finishedRuns(qaDir)) {
     if (![...want].length) break;
     const r = readJson(path.join(qaDir, "reports", "runs", run, "results.json"));
     for (const f of r?.flows ?? []) {
@@ -293,32 +286,59 @@ export function recentResults(qaDir, ids, n = 3) {
   return out;
 }
 
+/** The pages each flow was on in its latest run with steps: Map id -> { run, routes }. Only what's still in reports/. */
+function latestVisits(qaDir, ids) {
+  const out = new Map();
+  for (const { id: run } of finishedRuns(qaDir)) {
+    if (out.size >= ids.length) break;
+    for (const f of readJson(path.join(qaDir, "reports", "runs", run, "results.json"))?.flows ?? []) {
+      const routes = (f.steps ?? []).filter((s) => /^https?:/.test(s.url ?? "")).map((s) => normRoute(s.url));
+      if (ids.includes(f.id) && !out.has(f.id) && routes.length) out.set(f.id, { run, routes: [...new Set(routes)] });
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ recall
 
-/** Changed files (repo-relative) since the merge base with `base`, plus uncommitted and untracked ones. */
-export function changedFiles(cwd, base = "main") {
+/**
+ * Files changed since the merge base with `base` (default: the remote's default branch, else main or master), plus
+ * uncommitted and untracked ones. Paths are relative to `cwd`, the folder that holds qagaze/ (in a monorepo not the
+ * repo's root), like `files:` in the notes; a file outside it keeps its path from the root.
+ */
+export function changedFiles(cwd, base) {
   const root = git(["rev-parse", "--show-toplevel"], cwd);
   if (!root) throw new UsageError("--changed needs a git repo");
-  const tries = base === "main" ? ["main", "origin/main"] : [base];
+  const remote = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], root); // origin/develop
+  const tries = base ? (base === "main" ? ["main", "origin/main"] : [base]) : [...new Set([...(remote ? [remote.replace(/^origin\//, ""), remote] : []), "main", "origin/main", "master", "origin/master"])];
   const used = tries.find((b) => git(["merge-base", b, "HEAD"], root));
   if (!used) throw new UsageError(`--changed: no merge base with ${tries.join(" or ")} (pass --base <branch>)`);
   const mb = git(["merge-base", used, "HEAD"], root);
-  const lines = (s) => (s ? s.split("\n").map((x) => x.trim()).filter(Boolean) : []);
-  const files = new Set([...lines(git(["diff", "--name-only", mb], root)), ...lines(git(["ls-files", "--others", "--exclude-standard"], root))]);
+  const list = (...args) => {
+    const out = git(["-c", "core.quotePath=false", ...args], root);
+    if (out === null) throw new UsageError(`--changed: \`git ${args.join(" ")}\` failed in ${root}`); // not "nothing changed"
+    return out.split("\n").map((x) => x.trim()).filter(Boolean);
+  };
+  const prefix = git(["rev-parse", "--show-prefix"], cwd) ?? "";
+  const files = new Set([...list("diff", "--name-only", mb), ...list("ls-files", "--others", "--exclude-standard")].map((f) => (f.startsWith(prefix) ? f.slice(prefix.length) : f)));
   return { root, base: used, files: [...files].sort() };
 }
 
-/** Everything a brief holds, uncapped: { query, flows, bugs, decisions, notes, results, lessons, known }. */
+/** Everything a brief holds, uncapped: { query, flows, bugs, otherBugs, decisions, notes, results, lessons, known }. */
 export function gatherRecall(qaDir, query, { flowsList = listFlows(qaDir), notes = loadFlowNotes(qaDir), lessonsLines = KNOWLEDGE_DEFAULTS.recallLessons } = {}) {
   const flows = matchFlows(qaDir, query, { flows: flowsList, notes });
   const ids = new Set(flows.map((f) => f.id));
   const bugMap = loadBugs(qaDir);
-  const bugs = [...bugMap.values()]
-    .filter((b) => OPEN.has(b.meta.status) && (b.meta.flows ?? []).some((id) => ids.has(id)))
-    .sort((a, b) => Number(b.meta.status === "regressed") - Number(a.meta.status === "regressed") || rank(a) - rank(b) || String(b.meta.lastSeen?.date ?? "").localeCompare(String(a.meta.lastSeen?.date ?? "")))
-    .map((b) => ({ id: b.id, title: b.meta.title, status: b.meta.status, severity: b.meta.severity, flows: b.meta.flows ?? [], lastSeen: b.meta.lastSeen ?? null, file: `knowledge/bugs/${b.id}.md` }));
+  // A crawl's bugs belong to no flow of the repo: they count for the route asked about and the ones these flows know.
+  const read = (p) => (p && existsSync(p) ? readFileSync(p, "utf8") : "");
+  const routes = [...(query.routes ?? []), ...flowsList.filter((f) => ids.has(f.id)).flatMap((f) => [...(notes.get(f.id)?.routes ?? []), ...mentionedRoutes(read(f.spec)), ...mentionedRoutes(read(f.script))])];
+  const concerns = (b) => (b.meta.flows ?? []).some((id) => ids.has(id)) || (b.meta.page && routes.some((r) => routeMatches(r, b.meta.page)));
+  const open = [...bugMap.values()].filter((b) => OPEN.has(b.meta.status)).sort(compareBugs);
+  const brief = (b) => ({ id: b.id, title: b.meta.title, status: b.meta.status, severity: bugSeverity(b.meta), priority: triageMeta(b.meta).priority, flows: b.meta.flows ?? [], lastSeen: b.meta.lastSeen ?? null, file: `knowledge/bugs/${b.id}.md` });
+  const bugs = open.filter(concerns).map(brief);
+  const otherBugs = open.filter((b) => !b.meta.flows?.length && !concerns(b)).map(brief); // seen everywhere, or nowhere in particular
   const decisions = loadDecisions(qaDir)
-    .filter((d) => d.active && decisionApplies(d, ids, bugMap))
+    .filter((d) => d.active && decisionApplies(d, ids, bugMap, concerns))
     .map((d) => ({ id: d.id, kind: d.meta.kind, expires: d.meta.expires ?? null, reason: d.meta.reason ?? "", match: d.meta.match, file: d.rel }));
   const results = recentResults(qaDir, [...ids]);
   const lessonsFile = path.join(knowledgeDir(qaDir), "lessons.md");
@@ -327,6 +347,7 @@ export function gatherRecall(qaDir, query, { flowsList = listFlows(qaDir), notes
     query,
     flows,
     bugs,
+    otherBugs,
     decisions,
     notes: Object.fromEntries(flows.map((f) => [f.id, notes.has(f.id) ? { file: notes.get(f.id).rel, lines: noteLines(notes.get(f.id).body) } : null])),
     results: Object.fromEntries([...results]),
@@ -335,20 +356,19 @@ export function gatherRecall(qaDir, query, { flowsList = listFlows(qaDir), notes
   };
 }
 
-const rank = (b) => {
-  const i = SEVERITY.indexOf(b.meta.severity);
-  return i < 0 ? SEVERITY.length : i;
-};
-
 /** Does an active decision bear on these flows? Its flows list, else the flows of the bug it names; title/url rules with no flows apply everywhere. */
-function decisionApplies(d, ids, bugs) {
+function decisionApplies(d, ids, bugs, concerns) {
   const m = d.meta.match ?? {};
   if (m.flows?.length) return m.flows.some((id) => ids.has(id));
-  if (m.fingerprint) return (bugs.get(String(m.fingerprint))?.meta.flows ?? []).some((id) => ids.has(id));
+  if (m.fingerprint) {
+    const b = findBug(bugs, String(m.fingerprint));
+    return !!b && concerns(b);
+  }
   return ids.size > 0;
 }
 
-const day = (iso) => (iso ? String(iso).replace("T", " ").slice(0, 16) : "?");
+/** "2026-12-24 15:26" in local time, like the run ids. */
+const day = (iso) => (iso && !Number.isNaN(Date.parse(iso)) ? new Date(iso).toLocaleString("sv-SE").slice(0, 16) : "?");
 const describeQuery = (q) =>
   [q.flows?.length && `flow ${q.flows.join(", ")}`, q.routes?.length && `route ${q.routes.join(", ")}`, q.files?.length && (q.changed ? `${q.files.length} changed file(s) vs ${q.changed}` : `files ${q.files.slice(0, 5).join(", ")}${q.files.length > 5 ? ` (+${q.files.length - 5})` : ""}`)]
     .filter(Boolean)
@@ -364,16 +384,26 @@ export function renderRecall(data, { cap = KNOWLEDGE_DEFAULTS.recallLines } = {}
   } else {
     L.push(`**Flows:** ${data.flows.map((f) => `${f.id}${f.by.includes("named") ? "" : ` (${f.by.slice(0, 2).join("; ")})`}`).join(" · ")}`, "");
   }
-  const lessonsCap = Math.min(data.lessons.lines.length, Math.max(3, Math.floor(cap * 0.2)));
+  // Only headings: nothing was learned yet.
+  const lessonsCap = data.lessons.lines.every((l) => /^(#{1,6}\s|$)/.test(l)) ? 0 : Math.min(data.lessons.lines.length, Math.max(3, Math.floor(cap * 0.2)));
   const bugsCap = Math.max(3, Math.floor(cap * 0.15));
   const decCap = Math.max(2, Math.floor(cap * 0.08));
 
-  if (data.flows.length) {
+  const bugLines = (bugs, max) => {
+    for (const b of bugs.slice(0, max)) L.push(`- **${b.status}** ${b.priority ? `${b.priority.toUpperCase()} ` : ""}${b.severity ?? "?"}: ${b.title}${b.flows.length ? ` (${b.flows.join(", ")})` : ""} · last seen ${b.lastSeen?.run ?? "?"} ${day(b.lastSeen?.date).slice(0, 10)} · \`${b.id}\``);
+    if (bugs.length > max) L.push(`- … ${bugs.length - max} more: \`qagaze bugs --status open,regressed\``);
+    L.push("");
+  };
+  if (data.flows.length || data.bugs.length) {
     L.push(`## Open bugs (${data.bugs.length})`);
     if (!data.bugs.length) L.push("None open or regressed for these flows.");
-    for (const b of data.bugs.slice(0, bugsCap)) L.push(`- **${b.status}** ${b.severity ?? "?"}: ${b.title} (${b.flows.join(", ")}) · last seen ${b.lastSeen?.run ?? "?"} ${day(b.lastSeen?.date).slice(0, 10)} · \`${b.id}\``);
-    if (data.bugs.length > bugsCap) L.push(`- … ${data.bugs.length - bugsCap} more: \`qagaze bugs --status open,regressed\``);
-    L.push("");
+    bugLines(data.bugs, bugsCap);
+  }
+  if (data.otherBugs.length) {
+    L.push(`## Other open bugs, tied to no flow (${data.otherBugs.length})`);
+    bugLines(data.otherBugs, Math.max(2, Math.floor(cap * 0.04)));
+  }
+  if (data.flows.length || data.bugs.length) {
     if (data.decisions.length) {
       L.push(`## Decisions that apply (${data.decisions.length})`);
       for (const d of data.decisions.slice(0, decCap)) L.push(`- \`${d.id}\` ${d.kind}${d.expires ? ` until ${d.expires}` : ""}: ${d.reason} (${describeMatch(d.match)})`);
@@ -390,7 +420,7 @@ export function renderRecall(data, { cap = KNOWLEDGE_DEFAULTS.recallLines } = {}
   for (const f of data.flows) {
     const B = [`## Flow ${f.id}: ${f.title}`];
     const runs = data.results[f.id] ?? [];
-    if (runs.length) for (const r of runs) B.push(`- ${day(r.date)} \`${r.run}\`: ${r.status}${r.build ? " (build run)" : ""} · gate ${r.gate ?? "?"}${r.failed.length ? ` · failed: ${r.failed.join("; ")}` : ""}`);
+    if (runs.length) for (const r of runs) B.push(`- ${day(r.date)} \`${r.run}\`: ${r.status}${r.build ? " (build run)" : ""}${r.failed.length ? ` · failed: ${r.failed.join("; ")}` : ""}`);
     else B.push("- no runs recorded here yet");
     const note = data.notes[f.id];
     const room = per - B.length - 2;
@@ -425,26 +455,24 @@ export function renderRecall(data, { cap = KNOWLEDGE_DEFAULTS.recallLines } = {}
   return L;
 }
 
-function describeMatch(m) {
-  return [m?.fingerprint && `fingerprint ${m.fingerprint}`, m?.category && `category ${m.category}`, m?.title && `title /${m.title}/`, m?.url && `url /${m.url}/`, m?.flows?.length && `flows ${m.flows.join(",")}`].filter(Boolean).join(" · ");
-}
-
 export const RECALL_HELP = `qagaze recall <flow-id…> [--json] [--lines N]
-qagaze recall --route <path> | --files <path…> | --changed [--base main]
+qagaze recall --route <path> | --files <path…> | --changed [--base <branch>]
 
 Print one short Markdown brief (at most knowledge.recallLines lines, default ${KNOWLEDGE_DEFAULTS.recallLines}) with what the
-knowledge store knows about the matched flows: open and regressed bugs, decisions that apply, the flow
-notes (knowledge/flows/<id>.md), the last 3 results of each flow, and the first lines of
-knowledge/lessons.md. Read this instead of the knowledge/ folder.
+knowledge store knows about the matched flows: open and regressed bugs (most urgent first, with the
+team's priority and severity), decisions that apply, the flow notes (knowledge/flows/<id>.md), the last
+3 results of each flow, and the first lines of knowledge/lessons.md. Read this instead of the
+knowledge/ folder. The id \`crawl\` stands for \`qagaze crawl\`; its bugs also show for the route they're on.
   --route    flows that cover an app route (/settings/profile)
   --files    flows tied to these repo files (comma-separated or listed after --files)
-  --changed  flows tied to the files changed since the merge base with --base (default main),
-             uncommitted and untracked ones included
+  --changed  flows tied to the files changed since the merge base with --base (default: the remote's
+             default branch, else main or master), uncommitted and untracked ones included; files under
+             qagaze/ don't count
 Flows are matched by knowledge/flows/<id>.md front matter (routes:, files:) first, then by the routes and
-paths their spec and script mention.`;
+paths their spec and script mention, then by the pages their latest run was on.`;
 
 export function cmdRecall(argv) {
-  const args = parseArgs(argv, { route: "list", files: "list", changed: "bool", base: "string", json: "bool", lines: "string", help: "bool" });
+  const args = parseArgs(argv, { route: "list", files: "list", changed: "bool", base: "string", json: "bool", lines: "string", help: "bool" }, { max: Infinity });
   if (args.help) return console.log(RECALL_HELP), 0;
   const qaDir = findQaDir();
   const k = knowledgeConfig(qaDir);
@@ -454,6 +482,7 @@ export function cmdRecall(argv) {
   const modes = [args._.length && !args.files ? "flow" : null, args.route && "route", args.files && "files", args.changed && "changed"].filter(Boolean);
   if (modes.length !== 1) throw new UsageError("recall one of: <flow-id…>, --route <path>, --files <path…>, --changed (qagaze recall --help)");
   const flowsList = listFlows(qaDir);
+  if (args._.includes(CRAWL.id) && !flowsList.some((f) => f.id === CRAWL.id)) flowsList.push(CRAWL);
   const query = {};
   if (modes[0] === "flow") {
     const unknown = args._.filter((id) => !flowsList.some((f) => f.id === id));
@@ -462,8 +491,8 @@ export function cmdRecall(argv) {
   } else if (modes[0] === "route") query.routes = args.route.map(normRoute);
   else if (modes[0] === "files") query.files = [...args.files, ...args._].map((p) => repoRel(qaDir, p));
   else {
-    const ch = changedFiles(path.dirname(qaDir), args.base ?? "main");
-    query.files = ch.files;
+    const ch = changedFiles(path.dirname(qaDir), args.base);
+    query.files = ch.files.filter((f) => !f.startsWith(`${path.basename(qaDir)}/`)); // the QA files themselves aren't the app's
     query.changed = ch.base;
   }
   const data = gatherRecall(qaDir, query, { flowsList, lessonsLines: k.recallLessons });
@@ -504,15 +533,17 @@ function pathExists(qaDir, p) {
   return existsSync(path.join(path.dirname(qaDir), p)) || existsSync(path.join(qaDir, p)) || existsSync(path.join(knowledgeDir(qaDir), p));
 }
 
-/** The to-do list: [{ kind, file, message }]. kinds: archive, expired-decision, invalid-decision, missing-file, lessons-long, orphan-notes, notes-md. */
+/** The to-do list: [{ kind, file, message }]. kinds: archive, expired-decision, invalid-decision, missing-file, lessons-long, orphan-notes, orphan-bug, no-routes. */
 export function checkKnowledge(qaDir) {
   const k = knowledgeConfig(qaDir);
   const todo = [];
-  const runs = runIds(qaDir);
+  const runs = finishedRuns(qaDir);
 
   for (const b of loadBugs(qaDir).values()) {
     if (b.meta.status !== "fixed" || !b.meta.fixedIn) continue;
-    const since = runs.filter((r) => r > String(b.meta.fixedIn)).length;
+    // Its run may be gone or on another machine; 0.6.0 kept no date.
+    const fixedAt = runs.find((r) => r.id === b.meta.fixedIn)?.at ?? (Date.parse(b.meta.fixedAt ?? "") || runIdTime(String(b.meta.fixedIn)));
+    const since = runs.filter((r) => r.id !== b.meta.fixedIn && r.at > fixedAt).length;
     if (since > k.archiveAfterRuns)
       todo.push({ kind: "archive", id: b.id, file: `knowledge/bugs/${b.id}.md`, runsSince: since, message: `bug ${b.id} "${b.meta.title}" fixed in ${b.meta.fixedIn}, ${since} runs ago: \`--apply\` moves it to knowledge/archive/` });
   }
@@ -525,7 +556,7 @@ export function checkKnowledge(qaDir) {
   const kdir = knowledgeDir(qaDir);
   const scanned = [...[...notes.values()].map((n) => ({ rel: n.rel, text: n.body, files: n.files })), ...["lessons.md", "app.md"].filter((n) => existsSync(path.join(kdir, n))).map((n) => ({ rel: `knowledge/${n}`, text: readFileSync(path.join(kdir, n), "utf8"), files: [] }))];
   for (const s of scanned) {
-    const refs = [...new Set([...referencedPaths(s.text), ...s.files.filter((f) => !/[*?]/.test(f)).map((f) => f.replace(/^\.\//, "").replace(/\/+$/, ""))])];
+    const refs = [...new Set([...referencedPaths(s.text), ...s.files.filter((f) => !GLOB_RE.test(f)).map((f) => f.replace(/^\.\//, "").replace(/\/+$/, ""))])];
     const gone = refs.filter((p) => !pathExists(qaDir, p));
     if (gone.length) todo.push({ kind: "missing-file", file: s.rel, paths: gone, message: `${s.rel} names files that are no longer in the repo: ${gone.map((p) => `\`${p}\``).join(", ")}: update or drop those notes` });
   }
@@ -535,9 +566,18 @@ export function checkKnowledge(qaDir) {
     const n = readFileSync(lessons, "utf8").replace(/\n+$/, "").split("\n").length;
     if (n > k.lessonsMaxLines) todo.push({ kind: "lessons-long", file: "knowledge/lessons.md", lines: n, max: k.lessonsMaxLines, message: `knowledge/lessons.md has ${n} lines (max ${k.lessonsMaxLines}): move flow-specific lessons to knowledge/flows/<id>.md, merge duplicates, drop stale ones` });
   }
-  const ids = new Set(listFlows(qaDir).map((f) => f.id));
+  const flows = listFlows(qaDir);
+  const noRoutes = flows.filter((f) => f.state === "ok" && !notes.get(f.id)?.routes.length).map((f) => f.id);
+  if (noRoutes.length) todo.push({ kind: "no-routes", ids: noRoutes, file: "knowledge/flows", message: `built flows without \`routes:\` in knowledge/flows/<id>.md: ${noRoutes.join(", ")}: add the app routes they cover, so \`qagaze recall --route\` finds them` });
+  const ids = new Set([CRAWL.id, ...flows.map((f) => f.id)]);
   for (const n of notes.values()) if (!ids.has(n.id)) todo.push({ kind: "orphan-notes", id: n.id, file: n.rel, message: `${n.rel}: flow ${n.id} no longer exists: fold what still holds into another flow's notes, then delete it` });
-  if (existsSync(path.join(qaDir, "NOTES.md"))) todo.push({ kind: "notes-md", file: "NOTES.md", message: `NOTES.md is still here: merge it into knowledge/lessons.md (and flow notes into knowledge/flows/<id>.md), then delete it` });
+  // Only a run of one of its flows can call a bug fixed, and `recall` finds it by them.
+  for (const b of loadBugs(qaDir).values()) {
+    const own = asList(b.meta.flows);
+    if (!OPEN.has(b.meta.status) || !own.length || own.some((id) => ids.has(id))) continue;
+    const gone = own.join(", ");
+    todo.push({ kind: "orphan-bug", id: b.id, file: `knowledge/bugs/${b.id}.md`, flows: own, message: `${b.meta.status} bug ${b.id} "${b.meta.title}" belongs to ${gone}, which no longer exist${own.length > 1 ? "" : "s"}, so no run can close it: put the flow that covers it now in the \`flows:\` line of knowledge/bugs/${b.id}.md (\`flows: [<id>]\`), or record a decision (\`qagaze decide ${b.id}\`)` });
+  }
   return todo;
 }
 
@@ -563,7 +603,8 @@ Without --check: what the knowledge store (qagaze/knowledge/) holds, in one line
             expired (or unreadable) decisions
             notes that name files (\`backticked/paths\`, files:) no longer in the repo
             knowledge/lessons.md over knowledge.lessonsMaxLines (default ${KNOWLEDGE_DEFAULTS.lessonsMaxLines}) lines
-            flow notes for flows that no longer exist
+            flow notes and open bugs of flows that no longer exist (renamed, merged, removed)
+            built flows whose notes name no \`routes:\`
 --apply   move those old fixed bugs to knowledge/archive/ (the only thing it changes; the rest is yours)`;
 
 export function cmdKnowledge(argv) {
@@ -591,8 +632,11 @@ export function cmdKnowledge(argv) {
     console.log(c.dim("Recall a slice with `qagaze recall <flow>`; clean up with `qagaze knowledge --check`."));
     return 0;
   }
-  const todo = checkKnowledge(qaDir);
-  const archived = args.apply ? archiveBugs(qaDir, todo) : [];
+  const check = () => {
+    const todo = checkKnowledge(qaDir);
+    return { todo, archived: args.apply ? archiveBugs(qaDir, todo) : [] };
+  };
+  const { todo, archived } = args.apply ? withLedger(qaDir, check) : check();
   const left = todo.filter((t) => !(t.kind === "archive" && archived.includes(t.id)));
   if (args.json) return console.log(JSON.stringify({ todo: left, archived }, null, 2)), 0;
   for (const id of archived) console.log(`${c.green("✓")} archived knowledge/bugs/${id}.md → knowledge/archive/${id}.md`);

@@ -1,19 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, utimesSync } from "node:fs";
+import { lstatSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, statSync, symlinkSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterBlocker, checkTrace, listFlows, orderFlows, parseDuration, parseFrontMatter, scriptSteps, specSteps, stampScript } from "../src/flows.mjs";
+import { afterBlocker, checkFlows, checkTrace, leftOutFlows, listFlows, missingEnv, orderFlows, parseDuration, parseFrontMatter, scriptSteps, specSteps, stampScript } from "../src/flows.mjs";
 import { restartPlan } from "../src/app.mjs";
 import { readZip, scrubDir, scrubZip, writeZip } from "../src/scrub.mjs";
 import { validateJudgments } from "../src/report.mjs";
 import { fingerprint, fingerprintText, formatBug, normalizeText, parseBug, refreshEvidence } from "../src/knowledge.mjs";
-import { durationMs } from "../src/run.mjs";
-import { lineTail, qaEventFromLogLine, stepLine } from "../src/live.mjs";
-import { extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
-import { displayCheck, loadConfig, parseEnvFile, resolveHeaded, secretValues } from "../src/util.mjs";
+import { durationMs, gitState } from "../src/run.mjs";
+import { lineTail, LiveLog, qaEventFromLogLine, stepLine } from "../src/live.mjs";
+import { discover, extractTitle, isLocal, parseLsof, parseSs } from "../src/discover.mjs";
+import { consoleText, displayCheck, errorText, git, loadConfig, parseArgs, parseEnvFile, resolveHeaded, secretValues, shortError, shq, UsageError, writeFileSafe } from "../src/util.mjs";
 import { spawnSync } from "node:child_process";
+import http from "node:http";
 import { fileURLToPath } from "node:url";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qagaze.mjs");
@@ -26,6 +28,17 @@ test("front matter", () => {
   assert.equal(body, "## Steps\n");
   const c = parseFrontMatter("---\nafter: [deck]   # run after deck\ntitle: Fix issue #12\ntimeout: 25m # limit\n---\n").meta;
   assert.deepEqual(c, { after: ["deck"], title: "Fix issue #12", timeout: "25m" });
+});
+
+test("front matter: YAML block lists and wrapped lists are read; only quotes around the whole value go", () => {
+  const meta = (front) => parseFrontMatter(`---\n${front}\n---\n`).meta;
+  assert.deepEqual(meta("after:\n  - login\nrequires:   # names\n- TEST_EMAIL   # the user\n- 'TEST_PASSWORD'\nbudgets:\n  lcpMs: 4000\ntitle: x"), {
+    after: ["login"], requires: ["TEST_EMAIL", "TEST_PASSWORD"], budgets: { lcpMs: "4000" }, title: "x",
+  });
+  assert.deepEqual(meta("requires:\n  [\n    TEST_EMAIL,   # the user\n    TEST_PASSWORD,\n  ]\ntags: [a,\r\n  b]\ntitle: [WIP] Pay"), { requires: ["TEST_EMAIL", "TEST_PASSWORD"], tags: ["a", "b"], title: "[WIP] Pay" });
+  assert.equal(meta('title: Rename it to "New name"').title, 'Rename it to "New name"');
+  assert.equal(meta(`title: "Save" and "Close"`).title, `"Save" and "Close"`);
+  assert.equal(meta(`title: "It's here"`).title, "It's here");
 });
 
 test("flow states: missing, unstamped, ok, stale", () => {
@@ -46,6 +59,121 @@ test("flow states: missing, unstamped, ok, stale", () => {
   assert.equal(listFlows(qa)[0].state, "stale");
 });
 
+/** A qagaze folder with flow specs and scripts: { "<file>": "<text>" }. */
+function qaWith(specs, scripts = {}) {
+  const qa = tmp();
+  for (const [dir, files] of [["flows", specs], ["scripts", scripts]]) {
+    mkdirSync(path.join(qa, dir));
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(qa, dir, name), text);
+  }
+  return qa;
+}
+const SCRIPT = 'export default flow("a", async () => {\n  await step("1. open", async () => { await expect(page.getByText("Ann")).toBeVisible(); });\n});\n';
+
+test("flow states: a script changed after its stamp is edited; line endings and old stamps aren't an edit", () => {
+  const qa = qaWith({ "a.md": "---\nid: a\n---\n## Steps\n1. open\n" }, { "a.flow.mjs": `\n\n${SCRIPT}` });
+  const [spec, script] = [path.join(qa, "flows", "a.md"), path.join(qa, "scripts", "a.flow.mjs")];
+  const state = () => listFlows(qa)[0].state;
+  stampScript(listFlows(qa)[0]);
+  assert.equal(state(), "ok");
+  const stamped = readFileSync(script, "utf8");
+  // A Windows checkout (autocrlf) of both files is the same flow.
+  for (const f of [spec, script]) writeFileSync(f, readFileSync(f, "utf8").replace(/\n/g, "\r\n"));
+  assert.equal(state(), "ok");
+  // Same steps, one check fewer: not the script that was stamped.
+  const weaker = stamped.replace('await expect(page.getByText("Ann")).toBeVisible();', "");
+  writeFileSync(script, weaker);
+  assert.equal(state(), "edited");
+  stampScript(listFlows(qa)[0]);
+  assert.equal(state(), "ok");
+  // A stamp from before the script's hash was in it can't tell, so it stays good.
+  writeFileSync(script, weaker.replace(/ script:[0-9a-f]{12}/, ""));
+  assert.equal(state(), "ok");
+});
+
+test("flow files: a byte order mark doesn't hide the front matter", () => {
+  const spec = "---\nid: a\ndata: setup\n---\n## Steps\n1. open\n";
+  const [plain, bom] = [spec, `\uFEFF${spec}`].map((text) => listFlows(qaWith({ "a.md": text }))[0]);
+  assert.equal(bom.data, "setup");
+  assert.deepEqual(bom.specSteps, [{ n: 1, text: "open" }]);
+  assert.equal(bom.specHash, plain.specHash);
+});
+
+test("flow ids: spaces work; a slash and two flows with one id are refused by name", () => {
+  const spec = (id) => `---\nid: ${id}\n---\n## Steps\n1. open\n`;
+  let qa = qaWith({ "Create project.md": "## Steps\n1. open\n" }, { "Create project.flow.mjs": SCRIPT });
+  for (let i = 0; i < 2; i++) stampScript(listFlows(qa)[0]);
+  assert.deepEqual(listFlows(qa).map((f) => [f.id, f.state]), [["Create project", "ok"]]);
+  assert.equal(readFileSync(path.join(qa, "scripts", "Create project.flow.mjs"), "utf8").match(/qagaze flow:/g).length, 1);
+  assert.doesNotThrow(() => checkFlows(listFlows(qa)));
+
+  qa = qaWith({ "users.md": spec("admin/users") }, { "admin,copy.flow.mjs": SCRIPT });
+  assert.throws(() => checkFlows(listFlows(qa)), (e) => e instanceof UsageError && /admin\/users: flow id: letters/.test(e.message) && !e.message.includes("admin,copy"));
+
+  qa = qaWith({ "checkout-guest.md": spec("checkout"), "checkout-member.md": spec("checkout") });
+  assert.throws(() => checkFlows(listFlows(qa)), /checkout: flows\/checkout-guest\.md and flows\/checkout-member\.md have the same id/);
+});
+
+test("what a run leaves out: one reason per flow, in order, and the flows that wait for them", () => {
+  const names = ["QAGAZE_T_A", "QAGAZE_T_B", "QAGAZE_T_C"];
+  const flow = { requires: names };
+  process.env.QAGAZE_T_B = "from the shell";
+  try {
+    assert.deepEqual(missingEnv(flow, {}), ["QAGAZE_T_A", "QAGAZE_T_C"]);
+    assert.deepEqual(missingEnv(flow, { QAGAZE_T_A: "x", QAGAZE_T_B: "", QAGAZE_T_C: "" }), ["QAGAZE_T_C"]);
+    assert.deepEqual(missingEnv(flow, { QAGAZE_T_A: "x" }, { QAGAZE_T_C: "from --env" }), []);
+  } finally {
+    delete process.env.QAGAZE_T_B;
+  }
+  const f = (id, more) => ({ ...fl(id), state: "ok", data: "read", spec: `${id}.md`, script: `${id}.flow.mjs`, ...more });
+  const flows = [
+    f("off", { state: "stale" }), f("stale", { state: "stale" }), f("edited", { state: "edited" }), f("todo", { state: "missing-script", script: null }), f("orphan", { state: "no-spec", spec: null }),
+    f("signup", { data: "setup", requires: ["QAGAZE_T_A"] }), f("reboot", { restart: "before" }), f("pay", { requires: ["QAGAZE_T_A"] }), f("refund", { after: ["pay"] }), f("look"),
+  ];
+  const config = { disabled: { off: "redesign" }, urlOverride: "https://staging.example.com" };
+  const out = (more) => Object.fromEntries([...leftOutFlows(flows, { config, mode: "standard", envFile: {}, ...more })].map(([id, x]) => [id, `${x.kind}: ${x.why}`]));
+  assert.deepEqual(out(), {
+    off: "disabled: disabled: redesign (qagaze flows --enable off)",
+    stale: "unbuilt: spec changed, rebuild",
+    edited: "unbuilt: not built",
+    todo: "unbuilt: not built",
+    orphan: "unbuilt: not built: no flows/orphan.md",
+    signup: "mode: mode standard: this flow signs up accounts or seeds/resets data (data: setup); needs mode full",
+    reboot: "url: restart: before, but --url points at an app QAGaze doesn't run",
+    pay: "env: no value for QAGAZE_T_A (.env.qa, the shell or --env)",
+    refund: "after: runs after pay, which won't run",
+  });
+  // Building runs a script switched off or in any state, but not without a script or a name it needs.
+  assert.deepEqual(Object.keys(out({ building: true })), ["todo", "signup", "reboot", "pay", "refund"]);
+  // A build pass writes the scripts; without a spec there is nothing to write one from.
+  assert.deepEqual(Object.keys(out({ build: true })), ["off", "orphan", "signup", "reboot", "pay", "refund"]);
+});
+
+test("env parsing: comments, spaces and quotes the way dotenv reads them", () => {
+  const p = path.join(tmp(), ".env.qa");
+  writeFileSync(p, ['A="abc" # staging user', "B=   # fill me in", "D=hello   ", "F='x y'   ", 'H="abc"  ', 'I="a#b" # c', "J=abc#def", "K=#hash", "L = spaced ", "M=it's", "N="].join("\r\n"));
+  assert.deepEqual(parseEnvFile(p), { A: "abc", B: "", D: "hello", F: "x y", H: "abc", I: "a#b", J: "abc#def", K: "", L: "spaced", M: "it's", N: "" });
+});
+
+test("arguments: -h is help, extras and unknown dashes are errors, on/off flags take true or false, a flow list can't be empty", () => {
+  const spec = { only: "list", files: "list", json: "bool", title: "string", help: "bool" };
+  const parse = (...argv) => parseArgs(argv, spec, { hint: (x) => `did you mean --only ${x.join(",")}?` });
+  assert.equal(parse("-h", "whatever").help, true);
+  assert.deepEqual(parse("--json", "--only", "a, b", "--title", "-dash"), { _: [], json: true, only: ["a", "b"], title: "-dash" });
+  assert.equal(parse("--json=false").json, false);
+  assert.equal(parse("--json=true").json, true);
+  assert.deepEqual(parse("--files", "").files, []);
+  assert.deepEqual(parseArgs(["x"], spec, { max: 1 })._, ["x"]);
+  for (const [argv, why] of [
+    [["login", "pay"], /unexpected argument: login pay \(did you mean --only login,pay\?\)/],
+    [["-x"], /unknown flag -x/],
+    [["--json=no"], /--json=no/],
+    [["--json", "false"], /unexpected argument: false/],
+    [["--only", ""], /--only is empty/],
+    [["--only", " , "], /--only is empty/],
+  ]) assert.throws(() => parse(...argv), (e) => e instanceof UsageError && why.test(e.message), argv.join(" "));
+});
+
 test("env parsing and secret selection", () => {
   const dir = tmp();
   const p = path.join(dir, ".env.qa");
@@ -58,7 +186,7 @@ test("env parsing and secret selection", () => {
 
 test("scrub redacts secrets and token shapes", () => {
   const dir = tmp();
-  writeFileSync(path.join(dir, "a.json"), JSON.stringify({ p: "hunter2hunter2", k: "sk-abcdefghijklmnopqrstuv", h: "Bearer abcdefghijklmnopqrstuvwxyz" }));
+  writeFileSync(path.join(dir, "a.json"), JSON.stringify({ p: "hunter2hunter2", k: "sk-abcdefghijklmnopqrstu4", h: "Bearer abcdefghijklmnopqrstuvwxyz" }));
   writeFileSync(path.join(dir, "b.png"), "hunter2hunter2"); // binary: untouched
   const r = scrubDir(dir, ["hunter2hunter2"]);
   const out = readFileSync(path.join(dir, "a.json"), "utf8");
@@ -126,15 +254,19 @@ test("discover: ss output", () => {
     "LISTEN 0      511             [::]:3000         [::]:*",
     "LISTEN 0      4096               *:8080            *:*",
     "LISTEN 0      128            [::1]:5432         [::]:*",
+    "LISTEN 0      128   [fd7a::1]%tailscale0:49407  [::]:*",
     "garbage line",
     "",
   ].join("\n");
   assert.deepEqual(parseSs(out), [
     { host: "127.0.0.53", port: 53, process: null },
-    { host: "0.0.0.0", port: 3000, process: "node" },
+    { host: "0.0.0.0", port: 3000, process: "node", pid: 4242 },
     { host: "::1", port: 5432, process: null },
     { host: "*", port: 8080, process: null },
+    { host: "fd7a::1", port: 49407, process: null },
   ]);
+  // The same port on a VPN address and on localhost: the one localhost reaches is kept.
+  assert.deepEqual(parseSs("LISTEN 0 1 100.82.178.47:4000 0.0.0.0:*\nLISTEN 0 1 127.0.0.1:4000 0.0.0.0:*"), [{ host: "127.0.0.1", port: 4000, process: null }]);
 });
 
 test("discover: lsof output", () => {
@@ -151,6 +283,17 @@ test("discover: lsof output", () => {
     { host: "::1", port: 8000, process: "Python" },
   ]);
   assert.ok(isLocal("*") && isLocal("::") && isLocal("127.0.0.53") && !isLocal("192.168.1.5"));
+});
+
+test("discover --ports finds an app that listens only on ::1", async (t) => {
+  const server = http.createServer((q, s) => s.setHeader("Content-Type", "text/html").end("<title>Vite app</title>"));
+  const listening = await new Promise((r) => server.once("error", () => r(false)).listen(0, "::1", () => r(true)));
+  if (!listening) return t.skip("no IPv6 loopback here");
+  t.after(() => server.close());
+  const { port } = server.address();
+  const found = await discover({ ports: [port] });
+  assert.deepEqual(found.apps.map((a) => [a.url, a.title]), [[`http://localhost:${port}`, "Vite app"]]);
+  assert.deepEqual([found.skipped, found.notChecked], [[], []]);
 });
 
 test("discover: page title", () => {
@@ -184,6 +327,23 @@ test("config: browser.headed defaults to false, template sets it", () => {
   assert.equal(loadConfig(dir).browser.headed, true);
   const tpl = JSON.parse(readFileSync(path.join(here, "..", "templates", "qagaze", "qa.config.json"), "utf8"));
   assert.equal(tpl.browser.headed, false);
+});
+
+test("config: a key QAGaze doesn't know is named once, with the one that was probably meant", (t) => {
+  const dir = tmp();
+  const said = [];
+  t.mock.method(console, "error", (line) => said.push(line));
+  const load = (cfg) => (writeFileSync(path.join(dir, "qa.config.json"), JSON.stringify(cfg)), loadConfig(dir));
+  // The template and every documented key are known; ids and notes aren't settings.
+  load(JSON.parse(readFileSync(path.join(here, "..", "templates", "qagaze", "qa.config.json"), "utf8")));
+  load({ $schema: "x", "//": "note", disabled: { "a-flow": "why" }, budgets: { lcpMs: { max: 2500 } }, crawl: { timeout: "5m" }, browser: { viewport: { width: 1, height: 1 } } });
+  assert.deepEqual(said, []);
+  const typos = { baseUrl: "http://127.0.0.1:1", ignoreRequest: [], app: { startTimeoutSecs: 5 }, browser: { viewport: { widht: 3 } }, nonsense: { deep: 1 } };
+  load(typos);
+  load(typos);
+  assert.deepEqual(said.map((l) => /qa\.config\.json: (\S+) isn't a setting of QAGaze(?: \(did you mean (\S+)\?\))?/.exec(l).slice(1)), [
+    ["baseUrl", "app.baseUrl"], ["ignoreRequest", "ignoreRequests"], ["app.startTimeoutSecs", "app.startTimeoutSec"], ["browser.viewport.widht", "browser.viewport.width"], ["nonsense", undefined],
+  ]);
 });
 
 test("display check: Linux needs DISPLAY; finds the Xwayland auth file", () => {
@@ -273,8 +433,8 @@ test("after: a flow is skipped when an earlier flow it needs failed, errored, wa
   assert.equal(afterBlocker(f, new Map([["model", "passed"], ["deck", "passed"]])), null);
   assert.equal(afterBlocker(f, new Map([["model", "passed"], ["deck", "failed"]])), "after deck failed");
   assert.equal(afterBlocker(f, new Map([["model", "error"]])), "after model failed (error)");
-  assert.equal(afterBlocker(f, new Map([["model", "skipped"]])), "after model failed (skipped)");
-  assert.equal(afterBlocker(f, new Map([["model", "not run: missing-script"]])), "after model failed (not run: missing-script)");
+  assert.equal(afterBlocker(f, new Map([["model", "skipped"]])), "after model was skipped");
+  assert.equal(afterBlocker(f, new Map([["model", "not run: missing-script"]])), "after model was not run: missing-script");
   assert.equal(afterBlocker(f, new Map([["model", "stopped"]])), "after model was stopped");
   assert.equal(afterBlocker(f, new Map()), null); // left out by --only / --tag: runs anyway
 });
@@ -368,6 +528,13 @@ test("live: tail returns whole lines only; QA_EVENT parsing; step lines", () => 
   assert.equal(stepLine({ index: 5, name: "save", status: "failed", ms: 1000, error: "no button\nstack" }, { color: false }), "  ✗ 05 save 1.0s  no button");
 });
 
+test("live.md says when it was updated in local time, like the run ids", () => {
+  const dir = tmp();
+  new LiveLog(dir, { runId: "20261224-151756-abc", secrets: [], total: 1 }).writeMd();
+  const at = /updated (\d\d):\d\d:\d\d$/m.exec(readFileSync(path.join(dir, "live.md"), "utf8"));
+  assert.ok(at && [0, 1].includes((new Date().getHours() - Number(at[1]) + 24) % 24), at?.[0]);
+});
+
 test("docs: watch a script while it runs (fail-fast, watch, stop)", () => {
   const root = path.join(here, "..");
   for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
@@ -406,6 +573,33 @@ Intro text.
     { n: 3, text: "Generate the deck" },
   ]);
   assert.deepEqual(specSteps("## Steps\n- open\n- click"), []);
+});
+
+test("spec steps: sub-headings group the steps; the whole list may be indented", () => {
+  const nums = (text) => specSteps(text).map((s) => s.n);
+  assert.deepEqual(nums("## Steps\n\n### Cart\n1. Add\n2. Open the cart\n\n### Steps for guests\n3. Pay\n\n## Watch for\n1. Slow loading\n"), [1, 2, 3]);
+  assert.deepEqual(nums("## Steps\n  1. Add\n     1. nested\n  2. Open\n"), [1, 2]);
+  assert.deepEqual(nums("## Steps\n1. Add\n   1. nested\n2. Open\n"), [1, 2]);
+});
+
+test("script steps: step( inside a string, template or regex isn't a call", () => {
+  const src = [
+    'await step("1. Open", async () => {',
+    "  await expect(page.getByText(/step (\\d) of [/3\"]/i)).toBeVisible();",
+    '  note("3 step(s) left"); note(`step (${n})`);',
+    "  const half = total / 2 / step.length;",
+    '}, { expect: "The wizard is on its first step (of 3)" });',
+    "await step ('2. Next', fn);",
+    "await step(title, fn);",
+  ].join("\n");
+  assert.deepEqual(scriptSteps(src), [{ title: "1. Open", line: 1 }, { title: "2. Next", line: 6 }, { title: null, line: 7 }]);
+  // A template inside the ${…} of another: its quotes, its // and its braces don't end the outer one early.
+  const nested = [
+    'await step("1. Open", fn);',
+    "note(`row ${rows.map((r) => { return `${r ? `it's step (1)` : '}'}`; })} of http://x/${n ? `//cdn` : '`'}\n step (2)`);",
+    'await step("2. Next", async () => { note(`${await (async () => { await step("3. Inside", fn); })()}`); });',
+  ].join("\n");
+  assert.deepEqual(scriptSteps(nested), [{ title: "1. Open", line: 1 }, { title: "2. Next", line: 4 }, { title: "3. Inside", line: 4 }]);
 });
 
 test("script steps: literal titles, comments ignored, dynamic titles flagged", () => {
@@ -517,7 +711,7 @@ test("docs: scripts follow the flow spec (traceability, intent before code, inte
     for (const s of ["Auto (English)", "Intent before code", "header comment"]) assert.ok(doc.toLowerCase().includes(s.toLowerCase()), `${rel}: ${s}`);
   }
   const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
-  assert.match(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), new RegExp(`^## ${pkg.version.replace(/\./g, "\\.")}$`, "m"));
+  assert.match(readFileSync(path.join(root, "CHANGELOG.md"), "utf8"), new RegExp(`^## ${pkg.version.replace(/\./g, "\\.")} \\(\\d{4}-\\d\\d-\\d\\d\\)$`, "m"), "the changelog has this version, with its date");
   // The flow template's own steps are traceable.
   const tpl = readFileSync(path.join(root, "templates", "qagaze", "flows", "_template.md"), "utf8");
   assert.deepEqual(specSteps(tpl).map((s) => s.n), [1, 2, 3, 4]);
@@ -536,7 +730,7 @@ test("docs: build scripts first, then run QA on frozen scripts", () => {
   assert.match(help, /--only <one id>/);
 });
 
-test("docs: Playwright engine, k6 only in migration notes", () => {
+test("docs: Playwright engine, nothing left of the old name or engine", () => {
   const root = path.join(here, "..");
   for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md", "templates/qagaze/README.md", "templates/qagaze/flows/_template.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
@@ -545,18 +739,18 @@ test("docs: Playwright engine, k6 only in migration notes", () => {
   }
   for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
-    assert.ok(doc.includes("legacy-k6"), `${rel}: legacy-k6`);
     assert.ok(doc.includes("show-trace"), `${rel}: show-trace`);
   }
+  // show-trace opens a window: an agent needs a way to read the trace as text.
+  for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "templates/qagaze/AGENTS.md"]) assert.match(readFileSync(path.join(root, rel), "utf8"), /unzip -p <run>\/traces\/<flow>\.zip trace\.trace \| grep/, rel);
   const changelog = readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
-  assert.match(changelog, /^## 0\.6\.0$/m);
-  assert.ok(!changelog.includes("(unreleased)"));
-  assert.equal(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version, "0.6.0");
-  // 0.6 features are documented; NOTES.md only survives as a migration note.
+  assert.match(changelog, /^## 0\.7\.0 \(2026-12-25\)$/m);
+  assert.doesNotMatch(changelog, /unreleased/i);
+  const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
+  for (const v of [JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).version, lock.version, lock.packages[""].version]) assert.equal(v, "0.7.0");
   for (const rel of ["skills/qagaze/SKILL.md", "docs/GUIDE.md", "README.md"]) {
     const doc = readFileSync(path.join(root, rel), "utf8");
     for (const want of ["qagaze crawl", "qagaze recall", "qagaze decide", "knowledge --check", "accessibility"]) assert.ok(doc.includes(want), `${rel}: ${want}`);
-    for (const line of doc.split("\n").filter((l) => l.includes("NOTES.md"))) assert.match(line, /lessons\.md|leftover|moves `NOTES\.md` to$/, `${rel}: ${line}`);
   }
 });
 
@@ -637,6 +831,11 @@ test("modes: which flows a mode runs, --url and local hosts", async () => {
   assert.ok(!isLocalUrl("https://staging.example.com"));
   assert.match(modeWarning("full", "https://staging.example.com"), /isn't local/);
   assert.equal(modeWarning("standard", "https://staging.example.com"), null);
+  // Standard mode warns when a flow that will run writes to an app others may use.
+  const flows = [{ id: "look", data: "read" }, { id: "edit", data: null }];
+  assert.match(modeWarning("standard", "https://staging.example.com", flows), /isn't local: edit will create, change and delete data there \(--mode read-only only looks\)/);
+  assert.equal(modeWarning("standard", "https://staging.example.com", [flows[0]]), null);
+  assert.equal(modeWarning("standard", "http://localhost:3000", flows), null);
   const cfg = withUrl({ app: { baseUrl: "http://localhost:3000", start: "npm run dev", stop: "x", restart: "y", logs: "z" } }, "https://preview.example.com/app/");
   assert.equal(cfg.app.baseUrl, "https://preview.example.com/app");
   assert.deepEqual([cfg.app.start, cfg.app.stop, cfg.app.restart, cfg.app.logs], ["", "", "", ""]);
@@ -658,4 +857,66 @@ test("docs: every command is in the README; the playbook and skill cover plan, t
   ])
     for (const w of words) assert.ok(read(file).includes(w), `${file} mentions ${w}`);
   assert.ok(read("skills/qagaze/SKILL.md").match(/^description: "(.*)"$/m)[1].length <= 1024, "skill descriptions are at most 1024 characters");
+});
+
+test("one-line errors: what was looked at, expected and received, each with a fair share of the line", () => {
+  const err = (locator, received) => `the user's email\nexpect(locator).toContainText(expected) failed\nLocator: ${locator}\nExpected substring: "qa@example.test"\nReceived string:    "${received}"\nTimeout: 10000ms`;
+  assert.equal(shortError(err("locator('#who')", "other@example.com")), `the user's email · Locator: locator('#who') · Expected substring: "qa@example.test" · Received string: "other@example.com"`);
+  const long = shortError(err(`locator('${"div > ".repeat(60)}')`, "x".repeat(900)));
+  assert.ok(long.length <= 240, String(long.length));
+  assert.match(long, /Locator: locator\('div > [^·]*… · Expected substring: "qa@example\.test" · Received string: "x+…$/);
+  assert.equal(shortError("locator.click: Timeout 200ms exceeded.\nwaiting for getByRole('button')\n<span>cover</span> intercepts pointer events"), "locator.click: Timeout 200ms exceeded. · waiting for getByRole('button') · <span>cover</span> intercepts pointer events");
+  assert.equal(shortError("the price\nLocator: locator('.p')\nError: strict mode violation: locator('.p') resolved to 2 elements:\n1) <p>"), "the price · Locator: locator('.p') · Error: strict mode violation: locator('.p') resolved to 2 elements:");
+  assert.equal(shortError(undefined), "");
+  // A list comes as a diff: both sides are named, also when one of them is only missing something.
+  const list = (...diff) => `the prices\nexpect(received).toEqual(expected) // deep equality\n- Expected  - 1\n+ Received  + 1\n${diff.join("\n")}\nTimeout: 5000ms`;
+  assert.equal(shortError(list("  Array [", '    "a",', '-   "c",', '+   "b",', "  ]")), 'the prices · Expected: "c", · Received: "b",');
+  assert.equal(shortError(list("@@ -1,3 +1,2 @@", '    "a",', '-   "b",', "  ]")), 'the prices · Expected: "b",');
+  assert.equal(stepLine({ index: 3, name: "check who", status: "failed", ms: 500, error: err("locator('#who')", "b") }, { color: false }), `  ✗ 03 check who 0.5s  the user's email · Locator: locator('#who') · Expected substring: "qa@example.test" · Received string: "b"`);
+});
+
+test("a file is replaced in one go: a failed write leaves the old one whole and nothing beside it", () => {
+  const dir = tmp();
+  const file = path.join(dir, "ledger.json");
+  writeFileSync(file, "old", { mode: 0o640 });
+  symlinkSync(file, path.join(dir, "link.json"));
+  writeFileSafe(path.join(dir, "link.json"), "new");
+  assert.ok(lstatSync(path.join(dir, "link.json")).isSymbolicLink());
+  assert.deepEqual([readFileSync(file, "utf8"), statSync(file).mode & 0o777], ["new", 0o640]);
+  writeFileSafe(path.join(dir, "fresh.json"), "1");
+  // A write that ends half-way, as on a full disk: here the system allows no file of more than 1 KB.
+  const util = new URL("../src/util.mjs", import.meta.url).href;
+  const r = spawnSync("sh", ["-c", 'ulimit -f 1; exec "$0" --input-type=module -e "$1"', process.execPath, `import { writeFileSafe } from ${JSON.stringify(util)}; writeFileSafe(${JSON.stringify(file)}, "x".repeat(9000));`], { encoding: "utf8" });
+  assert.match(r.stderr, /EFBIG/);
+  assert.equal(readFileSync(file, "utf8"), "new");
+  assert.deepEqual(readdirSync(dir).sort(), ["fresh.json", "ledger.json", "link.json"]);
+});
+
+test("what a command prints: paths a shell can read back, file errors as one line", () => {
+  for (const s of ["/a/My Projects/run", "it's", "a#b&c", "$HOME", "plain/path-1.2"]) assert.equal(spawnSync("sh", ["-c", `printf %s ${shq(s)}`], { encoding: "utf8" }).stdout, s);
+  assert.equal(shq("plain/path-1.2"), "plain/path-1.2");
+  const dir = path.join(tmp(), "My Projects", "run 1");
+  mkdirSync(dir, { recursive: true });
+  new LiveLog(dir, { runId: "x", secrets: [], total: 1 }).writeMd();
+  assert.ok(readFileSync(path.join(dir, "live.md"), "utf8").includes(`\`qagaze stop '${dir}'\``));
+  const e = (code, syscall) => Object.assign(new Error(`${code}: no`), { code, syscall });
+  assert.match(errorText(e("ENOSPC", "write")), /qagaze: ENOSPC: no \(free some space/);
+  assert.match(errorText(e("EACCES", "spawn x")), /\n +at /); // a program that can't be started isn't about who owns qagaze/
+  assert.match(errorText(new TypeError("a bug")), /TypeError: a bug\n +at /);
+});
+
+test("git: more than 1 MB of output is no failure", () => {
+  const repo = tmp();
+  assert.deepEqual(gitState(repo), { branch: null, sha: null, dirty: null });
+  spawnSync("git", ["init", "-q"], { cwd: repo });
+  assert.equal(gitState(repo).dirty, false);
+  for (let i = 0; i < 5200; i++) writeFileSync(path.join(repo, `${String(i).padStart(5, "0")}${"x".repeat(210)}`), "");
+  assert.equal(gitState(repo).dirty, true);
+  assert.equal(git(["ls-files", "--others"], repo).split("\n").length, 5200);
+});
+
+test("console messages: a failed resource is named, without its query", () => {
+  assert.equal(consoleText({ text: "Failed to load resource: net::ERR_FAILED", url: "http://x/a.png?t=1" }), "Failed to load resource: net::ERR_FAILED (http://x/a.png)");
+  assert.equal(consoleText({ text: "Failed to load resource: net::ERR_FAILED" }), "Failed to load resource: net::ERR_FAILED");
+  assert.equal(consoleText({ text: "boom", url: "http://x/app.js" }), "boom");
 });

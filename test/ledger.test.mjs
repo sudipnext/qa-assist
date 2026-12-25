@@ -1,5 +1,5 @@
 // Bug ledger: qagaze report records findings in qagaze/knowledge/bugs across runs. Uses hand-made
-// run dirs (results.json + judgments.json), so it needs neither k6 nor a browser.
+// run dirs (results.json + judgments.json), so it needs no browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseBug } from "../src/knowledge.mjs";
 import { FAVICON, MARK_SVG, TAGLINE } from "../src/brand.mjs";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qagaze.mjs");
@@ -121,12 +122,21 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
   assert.deepEqual(r.ledger.findings.map((x) => x.status), ["recurring", "recurring"]);
   assert.equal(bugs()["Settings 404"].meta.seenCount, 2);
 
-  // Run 3: the avatar bug is gone and login passed → fixed; settings was skipped → stays open.
+  // Run 3: login passed without the avatar bug, but nobody said it's gone → still open, and the report asks.
   const run3 = makeRun(qaDir, 3, { flows: { login: "passed", settings: "skipped", smoke: "passed" }, findings: [] });
-  // A report.md from before the rename: its `qa-assist:ledger` block is found and replaced, not duplicated.
-  writeFileSync(path.join(run3, "report.md"), "# QA: demo: Pass\n\nAll good.\n\n<!-- qa-assist:ledger (old) -->\n**Bug ledger:** stale\n<!-- /qa-assist:ledger -->\n\nFull report: x/report.html\n");
+  const avatarId = b["Avatar is broken on /profile?id=42"].meta.id;
+  r = report(run3);
+  assert.deepEqual(r.ledger.counts, { new: 0, recurring: 0, regressed: 0, fixed: 0 });
+  assert.equal(bugs()["Avatar is broken on /profile?id=42"].meta.status, "open");
+  assert.match(r.out, new RegExp(`open bug ${avatarId} "Avatar is broken on /profile\\?id=42" \\(login\\) isn't in judgments.json`));
+  // The agent looked: gone → fixed; settings was skipped → stays open.
+  const j3 = path.join(run3, "judgments.json");
+  writeFileSync(j3, JSON.stringify({ ...JSON.parse(readFileSync(j3, "utf8")), fixed: [avatarId, settings.meta.id] }));
+  // An earlier ledger block in report.md is found and replaced, not duplicated.
+  writeFileSync(path.join(run3, "report.md"), "# QA: demo: Pass\n\nAll good.\n\n<!-- qagaze:ledger (old) -->\n**Bug ledger:** stale\n<!-- /qagaze:ledger -->\n\nFull report: x/report.html\n");
   r = report(run3);
   assert.deepEqual(r.ledger.counts, { new: 0, recurring: 0, regressed: 0, fixed: 1 });
+  assert.match(r.out, new RegExp(`fixed: ${settings.meta.id} "Settings 404" stays open: settings didn't run`));
   b = bugs();
   assert.equal(b["Avatar is broken on /profile?id=42"].meta.status, "fixed");
   assert.equal(b["Avatar is broken on /profile?id=42"].meta.fixedIn, path.basename(run3));
@@ -136,7 +146,7 @@ test("bug ledger: new → recurring → fixed → regressed; skipped flows don't
   assert.match(md, /<!-- qagaze:ledger[\s\S]*\*\*Fixed since last run:\*\*\n- Avatar is broken on \/profile\?id=42 \(login\)[\s\S]*<!-- \/qagaze:ledger -->\n\nFull report:/);
   r = report(run3); // idempotent: one block, still fixed
   assert.equal(readFileSync(path.join(run3, "report.md"), "utf8").match(/<!-- qagaze:ledger/g).length, 1);
-  assert.doesNotMatch(readFileSync(path.join(run3, "report.md"), "utf8"), /qa-assist:ledger|stale/, "the old block is replaced");
+  assert.doesNotMatch(readFileSync(path.join(run3, "report.md"), "utf8"), /ledger \(old\)|stale/, "the old block is replaced");
   assert.equal(bugs()["Avatar is broken on /profile?id=42"].meta.status, "fixed");
 
   // Run 4: it comes back → regressed.

@@ -23,8 +23,9 @@ export const BUDGET_MODES = ["warn", "fail", "off"];
  *         largest value for vitals).
  */
 export const BUDGETS = [
-  { name: "consoleErrors", label: "console errors", max: 0, total: true, value: (s) => (s.console ?? []).filter((m) => m.type === "error").length },
-  { name: "failedRequests", label: "failed requests", max: 0, total: true, value: (s) => (s.failedRequests ?? []).length },
+  // `totals`: the whole counts, where the step's lists stop at 30 (results from an older runtime have only the lists).
+  { name: "consoleErrors", label: "console errors", max: 0, total: true, value: (s) => s.totals?.consoleErrors ?? (s.console ?? []).filter((m) => m.type === "error").length },
+  { name: "failedRequests", label: "failed requests", max: 0, total: true, value: (s) => s.totals?.failedRequests ?? (s.failedRequests ?? []).length },
   { name: "lcpMs", label: "LCP", unit: "ms", max: 2500, value: (s) => s.vitals?.lcp ?? null },
   { name: "cls", label: "CLS", max: 0.1, value: (s) => s.vitals?.cls ?? null },
 ];

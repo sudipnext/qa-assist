@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { playwrightChromium } from "../src/run.mjs";
 import { findBrowser } from "../src/util.mjs";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(here, "fixtures", "app", "server.mjs");
@@ -157,7 +158,7 @@ test("slow-page: /help ships an empty main and fills it after 3.5 s", async () =
 test("layout-shift: /blog/hello-week inserts the banner above the article after load", async () => {
   const post = (await get(buggy, "/blog/hello-week")).body;
   assert.ok(post.indexOf("<article") < post.indexOf('id=\\"banner\\"'), "banner only appears in the script");
-  assert.match(post, /addEventListener\("load"[^]*insertAdjacentHTML\("afterbegin"/);
+  assert.match(post, /const shift = [^]*insertAdjacentHTML\("afterbegin"[^]*addEventListener\("load"[^]*shift\)/);
 });
 
 test("bugs are independent: FIXTURE_BUGS=missing-alt only touches /about", async () => {
@@ -180,36 +181,42 @@ test("an unknown bug name is reported on stderr", async () => {
 const bundled = await playwrightChromium();
 const system = bundled ? null : findBrowser({});
 
-/** Opens base+p, waits waitMs, returns { errors, failed, lcp, cls }. */
-async function measure(browser, base, p, waitMs) {
+/**
+ * Opens base+p, waits waitMs and returns { errors, failed, lcp, cls }. With `bug` it waits on until that says the bug is
+ * there: how long a page takes to paint depends on what else the machine does.
+ */
+async function measure(browser, base, p, waitMs, bug = () => true) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   const errors = [];
   const failed = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("response", (r) => r.status() >= 400 && failed.push(`${r.status()} ${new URL(r.url()).pathname}`));
   await page.goto(base + p, { waitUntil: "load" });
+  await page.evaluate(() => {
+    const m = (window.__measured = { lcp: 0, cls: 0 });
+    new PerformanceObserver((l) => l.getEntries().forEach((e) => (m.lcp = e.startTime))).observe({ type: "largest-contentful-paint", buffered: true });
+    new PerformanceObserver((l) => l.getEntries().forEach((e) => !e.hadRecentInput && (m.cls += e.value))).observe({ type: "layout-shift", buffered: true });
+  });
   await page.waitForTimeout(waitMs);
-  const metrics = await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        let lcp = 0;
-        let cls = 0;
-        new PerformanceObserver((l) => l.getEntries().forEach((e) => (lcp = e.startTime))).observe({ type: "largest-contentful-paint", buffered: true });
-        new PerformanceObserver((l) => l.getEntries().forEach((e) => !e.hadRecentInput && (cls += e.value))).observe({ type: "layout-shift", buffered: true });
-        setTimeout(() => resolve({ lcp, cls }), 200);
-      }),
-  );
+  const read = async () => ({ errors, failed, ...(await page.evaluate(() => window.__measured)) });
+  const until = Date.now() + 20_000;
+  let seen = await read();
+  while (!bug(seen) && Date.now() < until) {
+    await page.waitForTimeout(100);
+    seen = await read();
+  }
   await page.close();
-  return { errors, failed, ...metrics };
+  return seen;
 }
 
 test("browser: the runtime bugs show up, and not when FIXTURE_BUGS is unset", { skip: !bundled && !system && "no Chromium installed", timeout: 60_000 }, async () => {
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ headless: true, ...(system ? { executablePath: system } : {}) });
   try {
-    const run = (app) =>
-      Promise.all([measure(browser, app.base, "/blog", 300), measure(browser, app.base, "/pricing", 500), measure(browser, app.base, "/help", 4000), measure(browser, app.base, "/blog/hello-week", 1000)]);
-    const [[blogB, pricingB, helpB, postB], [blogC, pricingC, helpC, postC]] = await Promise.all([run(buggy), run(clean)]);
+    const run = (app, bugs = []) =>
+      Promise.all([measure(browser, app.base, "/blog", 300, bugs[0]), measure(browser, app.base, "/pricing", 500, bugs[1]), measure(browser, app.base, "/help", 4000, bugs[2]), measure(browser, app.base, "/blog/hello-week", 1000, bugs[3])]);
+    const bugs = [(m) => m.errors.length, (m) => m.failed.length, (m) => m.lcp > 2500, (m) => m.cls > 0];
+    const [[blogB, pricingB, helpB, postB], [blogC, pricingC, helpC, postC]] = await Promise.all([run(buggy, bugs), run(clean)]);
 
     assert.equal(blogB.errors.length, 1);
     assert.match(blogB.errors[0], /length/);

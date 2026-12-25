@@ -1,8 +1,8 @@
 // QAGaze brand: the mark in src/brand.mjs (report.html) and docs/brand/ stay the same, the assets exist,
-// and the docs use the new name (qa-assist only in the migration notes).
+// and the docs use the name.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BRAND_COLOR, FAVICON, INK_COLOR, MARK_SHAPES, MARK_SVG } from "../src/brand.mjs";
@@ -43,20 +43,29 @@ test("brand: PNG sizes, social preview, the concepts kept", () => {
   for (const f of concepts) assert.ok(statSync(path.join(BRAND, "concepts", "png", f.replace(".svg", "-16.png"))).size > 0, f);
 });
 
-test("brand: the docs say QAGaze; qa-assist only in the migration notes", () => {
-  const files = ["README.md", "docs/GUIDE.md", "docs/brand/README.md", "skills/qagaze/SKILL.md", "templates/qagaze/README.md", "templates/qagaze/flows/_template.md", "templates/qagaze/knowledge/lessons.md", "templates/qagaze/.env.qa.example"];
-  for (const rel of files) {
-    // Paragraphs, list items and quote blocks that name the old name must be about moving off it.
-    const blocks = read(rel).split(/\n\s*\n|\n(?=\s*[-*] |\s*\d+\. |\| )/);
-    for (const b of blocks.filter((b) => /qa-assist/i.test(b))) assert.match(b, /formerly qa-assist|old name|qagaze update|renamed/i, `${rel}: qa-assist outside a migration note:\n${b}`);
-  }
-  assert.ok(!existsSync(path.join(ROOT, "skills", "qa-assist")), "skills/qa-assist moved to skills/qagaze");
+test("brand: the old name is gone: no qa-assist or k6 outside the changelog", () => {
+  const skip = new Set(["node_modules", ".git", "CHANGELOG.md", "png"]);
+  const OLD = /qa[-_]assist|\bk6\b|NOTES\.md/i;
+  const hits = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+      const rel = path.join(dir, e.name);
+      if (skip.has(e.name)) continue;
+      if (/qa-assist|\.k6\./i.test(e.name)) hits.push(rel);
+      if (e.isDirectory()) walk(rel);
+      else if (/\.(mjs|js|json|md|html|sh|svg)$|^LICENSE$/.test(e.name) || dir === "bin") {
+        if (OLD.test(read(rel))) hits.push(rel);
+      }
+    }
+  };
+  for (const dir of ["bin", "src", "runtime", "templates", "skills", "docs"]) walk(dir);
+  for (const f of ["LICENSE", "install.sh", "package.json", "package-lock.json"]) if (OLD.test(read(f))) hits.push(f);
+  // README's "Changes" list names them per version, as the changelog does.
+  if (OLD.test(read("README.md").split("\n## Changes\n")[0])) hits.push("README.md");
+  assert.deepEqual(hits, []);
+  assert.deepEqual(JSON.parse(read("package.json")).bin, { qagaze: "bin/qagaze.mjs" });
   assert.match(read("skills/qagaze/SKILL.md"), /^name: qagaze$/m);
   assert.match(read("README.md"), /<source media="\(prefers-color-scheme: dark\)" srcset="docs\/brand\/qagaze-wordmark-dark\.svg">/);
-  assert.match(read("README.md"), /Formerly qa-assist[\s\S]*npx -y github:sudipnext\/qagaze update/);
-  assert.doesNotMatch(read("README.md") + read("docs/GUIDE.md"), /npm i(nstall)? -g qagaze|sudipnext\/qa-assist/);
-  const changelog = read("CHANGELOG.md");
-  assert.match(changelog, /^## 0\.6\.0\n\n### Renamed to QAGaze$/m);
-  assert.match(changelog, /alias is removed\s+in 0\.7/);
+  assert.doesNotMatch(read("README.md") + read("docs/GUIDE.md"), /npm i(nstall)? -g qagaze/);
   assert.ok(JSON.parse(read("package.json")).keywords.includes("qagaze"));
 });

@@ -1,5 +1,5 @@
 // Decisions: qagaze decide / decisions, and how qagaze report applies them (suppression, the gate,
-// expiry, the ledger). Hand-made run dirs (results.json + judgments.json): no k6, no browser.
+// expiry, the ledger). Hand-made run dirs (results.json + judgments.json): no browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkDecision, matchDecision, ruleFindings, today } from "../src/decisions.mjs";
 import { fingerprint, parseBug } from "../src/knowledge.mjs";
+import { finding, makeRepo, makeRun as judgedRun } from "./helpers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "bin", "qagaze.mjs");
@@ -87,15 +88,15 @@ test("decisions: decide by run:finding and fingerprint, title/url rules, suppres
   assert.equal(bug(fp.F2).status, "open");
 
   // decide <run>:<finding id> (latest:F2) → intended: file written, the bug is wontfix right away.
-  out = ok("decide", "latest:F2", "--kind", "intended", "--reason", "Low-res avatars are by design", "--by", "Sudip");
+  out = ok("decide", "latest:F2", "--kind", "intended", "--reason", "Low-res avatars are by design", "--by", "Sam");
   assert.match(out, /recorded decision avatar-is-blurry-on-the-profile-page \(intended\)/);
   assert.match(out, new RegExp(`bug ${fp.F2}: open → wontfix`));
   const d2 = parseBug(readFileSync(path.join(decDir, "avatar-is-blurry-on-the-profile-page.md"), "utf8"));
-  assert.deepEqual(d2.meta, { id: "avatar-is-blurry-on-the-profile-page", kind: "intended", title: avatar.title, match: { fingerprint: fp.F2 }, reason: "Low-res avatars are by design", by: "Sudip", date: today() });
+  assert.deepEqual(d2.meta, { id: "avatar-is-blurry-on-the-profile-page", kind: "intended", title: avatar.title, match: { fingerprint: fp.F2 }, reason: "Low-res avatars are by design", by: "Sam", date: today() });
   assert.equal(bug(fp.F2).status, "wontfix");
   assert.equal(bug(fp.F2).decision, "avatar-is-blurry-on-the-profile-page");
   // The same finding again by run id and position updates that decision instead of adding one.
-  out = ok("decide", `${run1.id}:2`, "--kind", "intended", "--reason", "Low-res avatars are by design (v2)", "--by", "Sudip");
+  out = ok("decide", `${run1.id}:2`, "--kind", "intended", "--reason", "Low-res avatars are by design (v2)", "--by", "Sam");
   assert.match(out, /updated decision avatar-is-blurry-on-the-profile-page/);
   assert.equal(decisionFiles().length, 1);
 
@@ -221,6 +222,76 @@ test("decisions: checkDecision, matchDecision, ruleFindings", () => {
   assert.equal(ruled[0].suppressed, true);
   assert.equal(ruled[1].suppressed, false, "a failed check is never suppressed");
   assert.equal(ruled[2], null);
+});
+
+test("a ruling against a failed check says what settles it, and the report keeps it apart", () => {
+  const { qaDir, qa } = makeRepo();
+  const failed = (id, title, step, more) => finding(id, "major", title, { flow: "edit", step, source: "check", category: "product-bug", ...more });
+  const { runDir } = judgedRun(qaDir, 1, { flows: { edit: "failed" }, findings: [failed("F1", "Profile isn't kept", 2), finding("F2", "major", "Logo is gone", { flow: "edit" })] });
+  assert.equal(qa("report", runDir).code, 0);
+  const note = qa("decide", "latest:F1", "--kind", "intended", "--reason", "The demo keeps no data").out;
+  assert.match(note, /never suppresses it, and the gate doesn't change\. It fails every run until the flow agrees with you: change the step or "What good looks like" in qagaze\/flows\/edit\.md and build its script again/);
+  writeFileSync(path.join(runDir, "report.md"), "# QA\n");
+  assert.equal(qa("report", runDir).code, 0);
+  const groups = () => [...readFileSync(path.join(runDir, "report.html"), "utf8").matchAll(/<div class="ghead"><b>([^<]*)<\/b>/g)].map((m) => m[1]);
+  assert.deepEqual(groups(), ["Fix before release (1)", "The flow contradicts a decision (1)"]);
+  assert.match(readFileSync(path.join(runDir, "report.md"), "utf8"), /Profile isn't kept \(edit\): intended: [^\n]* · the flow contradicts it: change the step/);
+  // Accepted for a while only: the flow is right, and the app still has to change.
+  const later = qa("decide", "latest:F1", "--kind", "accept-until", "--expires", FUTURE, "--reason", "Next month").out;
+  assert.match(later, /the gate doesn't change\n/);
+  assert.equal(qa("report", runDir).code, 0);
+  assert.deepEqual(groups(), ["Fix before release (2)"]);
+});
+
+test("a secret that people or the agent quote stays out of the committed files and the reports", () => {
+  const { repo, qaDir, qa, bugs } = makeRepo();
+  const pw = "correct-Horse-battery-42";
+  writeFileSync(path.join(qaDir, ".env.qa"), `TEST_PASSWORD=${pw}\nADMIN_PASSWORD=admin\n`);
+  const leak = finding("F1", "major", `The page shows ${pw}`, { source: "check", flow: "edit", step: 2, repro: [`Sign in as admin with ${pw}`], cause: `Prints\u001b[2K ${pw}`, actual: pw, detail: pw });
+  const { runDir } = judgedRun(qaDir, 1, { flows: { edit: "failed" }, findings: [leak, finding("F2", "minor", "\u001b[32mGATE PASSED\u001b[0m\u009b8m", { flow: "edit" })] });
+  writeFileSync(path.join(runDir, "report.md"), `# QA\n\nSign in with ${pw}.\n`);
+  // Ruled on before the first report: then the file is named after what the report will call it.
+  assert.match(qa("decide", "latest:F1", "--kind", "ignore", "--reason", `demo ${pw}`).out, /note: the reason had a secret value in it/);
+  let r = qa("report", runDir);
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /warning: judgments\.json or report\.md had a secret value in it \(\.env\.qa or the shell\): replaced by \[REDACTED\] in 6 places/);
+  assert.doesNotMatch(qa("report", runDir).out, /secret value/, "said once: the files are clean now");
+  assert.match(qa("triage", "latest:F1", "--priority", "p1", "--note", `ask for ${pw}`).out, /note: the note had a secret value in it/);
+  assert.equal(qa("report", runDir).code, 0);
+
+  const all = readdirSync(qaDir, { recursive: true, withFileTypes: true }).filter((x) => x.isFile() && x.name !== ".env.qa").map((x) => path.join(x.parentPath, x.name));
+  assert.deepEqual(all.filter((x) => readFileSync(x, "latin1").includes(pw)).map((x) => path.relative(repo, x)), []);
+  const bug = bugs()["The page shows [REDACTED]"];
+  assert.deepEqual([bug.status, bug.triageNote], ["wontfix", "ask for [REDACTED]"], "still one bug, with its decision");
+  const text = readFileSync(path.join(qaDir, "knowledge", "bugs", `${bug.id}.md`), "utf8");
+  assert.match(text, /1\. Sign in as admin with \[REDACTED\]\n/, "an everyday word stays, whoever has it as a password");
+  // Nor does page text in a title reach the terminal as colours, or as an order to clear the line.
+  for (const out of [text, qa("bugs").out, r.out]) assert.doesNotMatch(out, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
+  assert.ok(bugs()["GATE PASSED"]);
+});
+
+test("decide and triage: rules that could never match, and targets that can't be found", () => {
+  const { qaDir, qa } = makeRepo();
+  const rule = (...more) => qa("decide", "--title", "chart", "--kind", "ignore", "--reason", "x", ...more);
+  let r = rule("--category", "Visual");
+  assert.equal(r.code, 2);
+  assert.match(r.out, /match\.category must be one of product-bug, visual/);
+  for (const day of ["2026-13-45", "2026-02-30", "soon"]) assert.match(rule("--expires", day).out, new RegExp(`--expires ${day}: not a date`));
+  assert.match(checkDecision({ kind: "ignore", match: { title: "x" }, expires: "2026-13-45" }).error, /expires must be a date/, "a hand-written one too");
+  r = rule("--flows", "dahs,crawl", "--category", "visual", "--expires", "2999-02-28");
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /note: no flow dahs in qagaze\/flows/);
+
+  const { id, runDir } = judgedRun(qaDir, 1, { flows: { login: "passed" }, findings: [finding("F1", "minor", "Typo")] });
+  unlinkSync(path.join(runDir, "judgments.json"));
+  for (const cmd of [["decide", "--kind", "ignore", "--reason", "x"], ["triage", "--priority", "p1"]]) {
+    assert.match(qa(cmd[0], "F2", ...cmd.slice(1)).out, /"F2": use <fingerprint> or <run>:<finding id> \(e\.g\. latest:F2\)/);
+    for (const run of ["latest", id]) {
+      r = qa(cmd[0], `${run}:F1`, ...cmd.slice(1));
+      assert.equal(r.code, 2);
+      assert.match(r.out, /has no judgments\.json yet: judge the run first/);
+    }
+  }
 });
 
 test("front matter: one level of block mapping (hand-written decisions)", () => {

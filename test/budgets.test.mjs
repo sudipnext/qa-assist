@@ -17,6 +17,7 @@ import { checkFlows, listFlows, parseFrontMatter } from "../src/flows.mjs";
 import { checkCounts } from "../src/report.mjs";
 import { playwrightChromium } from "../src/run.mjs";
 import { findBrowser, loadConfig, UsageError } from "../src/util.mjs";
+import "./helpers.mjs"; // its temp folder
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, "..");
@@ -24,7 +25,9 @@ const HARNESS = path.join(ROOT, "src", "harness.mjs");
 const SERVER = path.join(here, "fixtures", "app", "server.mjs");
 const CLI = path.join(ROOT, "bin", "qagaze.mjs");
 const BUGS = "console-error,api-500,slow-page,layout-shift";
-const ready = (await playwrightChromium()) || findBrowser({});
+const bundled = await playwrightChromium();
+const QA_BROWSER_PATH = bundled ? "" : (findBrowser({}) ?? ""); // the harness takes the browser from the runner
+const ready = bundled || QA_BROWSER_PATH;
 const noBrowser = !ready && "no Chromium installed";
 
 const freePort = () =>
@@ -73,7 +76,7 @@ function runScript(name, base) {
     cwd: ROOT,
     encoding: "utf8",
     timeout: 120_000,
-    env: { ...process.env, QA_RUN_DIR: runDir, QA_FLOW_ID: name, QA_BASE_URL: base, QA_HEADED: "", QA_A11Y: "off", QA_TRACE: "off" },
+    env: { ...process.env, QA_RUN_DIR: runDir, QA_FLOW_ID: name, QA_BASE_URL: base, QA_HEADED: "", QA_BROWSER_PATH, QA_A11Y: "off", QA_TRACE: "off" },
   });
   const events = r.stdout.split("\n").filter((l) => l.startsWith("QA_EVENT ")).map((l) => JSON.parse(l.slice(9)));
   return { code: r.status, stderr: r.stderr, events, steps: events.filter((e) => e.type === "step"), end: events.find((e) => e.type === "flow-end") };
@@ -158,6 +161,32 @@ test("collect: actual, max and the step where the max happened; ignoreRequests s
   assert.deepEqual(evaluateBudgets(defaultBudgets(), []), []);
 });
 
+test("collect: the whole counts decide, not the lists cut to 30; an ignored request's console error doesn't count", () => {
+  const at = (p) => `http://x${p}`;
+  const gone = "Failed to load resource: the server responded with a status of 404 (Not Found)";
+  const cut = { ...step(1, { errors: 30 }), totals: { consoleErrors: 45, failedRequests: 0 } };
+  // From a runtime that wasn't told what to ignore: what is left out here comes off its counts.
+  const favicon = {
+    ...step(2, { failed: [at("/favicon.ico"), at("/api/a")] }),
+    console: [{ type: "error", text: gone, url: at("/favicon.ico") }, { type: "error", text: gone, url: at("/logo.svg?v=2") }, { type: "error", text: "boom", url: at("/favicon.ico") }],
+    totals: { consoleErrors: 3, failedRequests: 2 },
+    expectedRequests: [{ status: 401, method: "POST", url: at("/login") }],
+    dialogs: [{ type: "alert", message: "Sorting is\nbroken!", action: "dismissed" }],
+  };
+  const { out, read } = outputs([flowResult("a", [cut, favicon])]);
+  const [errors, requests] = out.flows[0].budgets;
+  assert.deepEqual([errors.actual, errors.step, requests.actual], [47, 1, 1]);
+  assert.deepEqual(out.flows[0].steps[1].totals, { consoleErrors: 2, failedRequests: 1 });
+  const review = read("review.md");
+  assert.match(review, /- console errors \(45\): /);
+  assert.match(review, /- console errors \(2\): `Failed to load resource: [^`]* \(http:\/\/x\/logo\.svg\)`; `boom`/, "the file that is missing, without its query");
+  assert.match(review, /- dialog \(alert, dismissed\): "Sorting is broken!"/);
+  assert.match(review, /- expected error answers \(the step's `expectStatus`, not counted\): POST http:\/\/x\/login → 401/);
+  assert.ok(out.console.some((m) => m.text.endsWith("(http://x/logo.svg)")), "so two missing files are two lines in summary.md");
+  assert.match(read("report.html"), /dialog: alert \(dismissed\): Sorting is\nbroken!/);
+  assert.match(read("report.html"), /console: Failed to load resource: .* \(http:\/\/x\/logo\.svg\)/);
+});
+
 test("gate: warn lists breaches, fail fails the gate, off checks nothing; old results show no budgets", () => {
   const warn = outputs(sample());
   assert.equal(warn.out.gate.status, "passed");
@@ -170,8 +199,8 @@ test("gate: warn lists breaches, fail fails the gate, off checks nothing; old re
   assert.match(review, /### slow #3 3\. step: passed[\s\S]*?- vitals: LCP 3600 ms · CLS 0\n- budget breached, worst here: LCP 3600 ms > 2500 ms \(warn\)/);
   const html = warn.read("report.html");
   assert.match(html, /Budgets: 2 breached<\/div>/);
-  assert.match(html, /<span class="pill warn">over \(warn\)<\/span><\/td><td>LCP<\/td><td>3600 ms<\/td><td>2500 ms<\/td><td>#3 3\. step<\/td>/);
-  assert.match(html, /<span class="pill ok">ok<\/span><\/td><td>Failed requests<\/td><td>0<\/td><td>0<\/td><td>–<\/td>/);
+  assert.match(html, /<span class="pill warn">over \(warn\)<\/span><\/td><td>LCP<\/td><td>3600 ms<\/td><td data-l="max">2500 ms<\/td><td>3\. step<\/td>/);
+  assert.match(html, /<span class="pill ok">ok<\/span><\/td><td>Failed requests<\/td><td>0<\/td><td data-l="max">0<\/td><td><\/td>/);
 
   // lcpMs in fail mode: its breach fails the gate; the other breaches stay warnings.
   const fail = outputs(sample(), loadBudgets({ lcpMs: { mode: "fail" } }));
@@ -199,7 +228,7 @@ test("gate: warn lists breaches, fail fails the gate, off checks nothing; old re
   const old = outputs(sample(), null);
   assert.equal(old.out.gate.checks.budgets.mode, "off");
   assert.doesNotMatch(old.read("summary.md"), /budget/i);
-  assert.equal(checkCounts({ checks: { a11y: { mode: "warn", count: 1, failed: false } } }), " · 1 a11y violation (warn)");
+  assert.equal(checkCounts({ checks: { a11y: { mode: "warn", count: 1, failed: false } } }), " · 1 accessibility rule broken (warn)");
 });
 
 test("gate: a flow's own budgets (front matter) override the run's", () => {

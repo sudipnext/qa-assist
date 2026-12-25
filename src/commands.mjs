@@ -1,14 +1,16 @@
 // init / update / new / flows / stamp / doctor / install-skill
-import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { isUp, restartPlan } from "./app.mjs";
-import { K6_EXT, LEGACY_K6_REASON, legacyK6Hint, listFlows, orderFlows, SCRIPT_EXT, stampScript } from "./flows.mjs";
-import { ensureKnowledge, migrateNotes } from "./recall.mjs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appHealth, checkAppCwd, restartPlan } from "./app.mjs";
+import { idProblem, leftOutFlows, listFlows, missingEnv, orderFlows, SCRIPT_EXT, stampScript, switchedOff, syntaxErrors } from "./flows.mjs";
+import { ensureKnowledge } from "./recall.mjs";
 import { playwrightChromium, playwrightVersion, resolveBrowser } from "./run.mjs";
-import { flowData, MODE_TEXT, modeBlocker, modeWarning } from "./modes.mjs";
-import { c, displayCheck, findQaDir, git, loadConfig, locateQaDir, MIGRATE_HINT, OLD_QA_DIR_NAME, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, readQaVersion, resolveHeaded, SECRET_KEY_RE, UsageError, withUrl, writeQaVersion } from "./util.mjs";
+import { flowData, MODE_TEXT, modeWarning } from "./modes.mjs";
+import { scrubText } from "./scrub.mjs";
+import { c, displayCheck, findQaDir, git, loadConfig, newerThanCli, parseArgs, parseEnvFile, PKG, PKG_ROOT, QA_DIR_NAME, readJson, readQaVersion, readText, resolveHeaded, SECRET_KEY_RE, secretValues, shq, UsageError, VERSION_FILE, versionProblem, which, withUrl, writeFileSafe, writeQaVersion } from "./util.mjs";
 
 const TEMPLATE_DIR = path.join(PKG_ROOT, "templates", QA_DIR_NAME);
 const RUNTIME = path.join(PKG_ROOT, "runtime", "qa.mjs");
@@ -24,17 +26,18 @@ export function cmdInit(argv) {
   if (args.help)
     return console.log(`qagaze init [--dir <repo root>] [--force] [--link-agents]
 
-Creates <repo>/qagaze/ (config, agent instructions, flow runtime, flow template).
+Creates <repo>/qagaze/ (config, agent instructions, flow runtime, flow template). Its .gitignore keeps
+.env.qa and reports/ out of git; both also go in this clone's .git/info/exclude, because a branch without
+qagaze/ has no such .gitignore.
+--dir <path>   the repo to set up (default: the git repo you're in, else this folder)
 --force        overwrite existing files
 --link-agents  add a one-line pointer to qagaze/AGENTS.md in the repo's AGENTS.md / CLAUDE.md`), 0;
   const root = path.resolve(args.dir ?? git(["rev-parse", "--show-toplevel"], process.cwd()) ?? process.cwd());
   const qaDir = path.join(root, QA_DIR_NAME);
-  if (!existsSync(qaDir) && existsSync(path.join(root, OLD_QA_DIR_NAME))) throw new UsageError(`${OLD_QA_DIR_NAME}/ is already here (the QA folder's old name): ${MIGRATE_HINT}`);
   const created = [];
   const kept = [];
-  const migrated = migrateNotes(qaDir);
   copyTree(TEMPLATE_DIR, qaDir, (rel, from, to) => {
-    const shown = rel.replace(/(^|\/)_gitignore$/, "$1.gitignore");
+    const shown = rel.replaceAll(path.sep, "/").replace(/(^|\/)_gitignore$/, "$1.gitignore");
     // The knowledge store is the repo's own record: --force never overwrites it.
     if (existsSync(to) && (!args.force || rel.split(path.sep)[0] === "knowledge")) return kept.push(shown), false;
     created.push(shown);
@@ -46,19 +49,28 @@ Creates <repo>/qagaze/ (config, agent instructions, flow runtime, flow template)
     copyFileSync(RUNTIME, lib);
     created.push("lib/qa.mjs");
   } else kept.push("lib/qa.mjs");
-  writeQaVersion(qaDir, PKG.version);
-  // Record how the agent should call the CLI: the installed launcher sets QA_ASSIST_CLI=qagaze.
+  // The version says which runtime and playbook the folder has: only new once all of them are.
+  const old = readQaVersion(qaDir);
+  const current = MANAGED.every((f) => created.includes(f));
+  if (current) writeQaVersion(qaDir, PKG.version);
+  // Record how the agent should call the CLI: the installed launcher sets QAGAZE_CLI=qagaze. The template's
+  // npx command stays when that isn't on PATH (the file is committed, so no path of this machine).
   const cfgPath = path.join(qaDir, "qa.config.json");
-  if (process.env.QA_ASSIST_CLI && created.includes("qa.config.json")) {
+  const launcher = process.env.QAGAZE_CLI;
+  if (created.includes("qa.config.json") && launcher && commandFound(launcher, root)) {
     const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
-    cfg.cli = process.env.QA_ASSIST_CLI;
+    cfg.cli = launcher;
     writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
   }
 
-  console.log(`${c.green("✓")} ${path.relative(process.cwd(), qaDir) || "."}/  (QAGaze ${PKG.version})`);
+  console.log(`${c.green("✓")} ${path.relative(process.cwd(), qaDir) || "."}/  (QAGaze ${current ? PKG.version : old ?? "version unknown"})`);
   for (const f of created) console.log(`  + ${f}`);
-  if (migrated) console.log(`  ${migrated}`);
+  excludeLocal(qaDir);
   if (kept.length) console.log(c.dim(`  kept ${kept.length} existing file(s); use --force to overwrite (knowledge/ is never overwritten)`));
+  if (!current && old !== PKG.version) console.log(c.yellow(`  already set up with ${old ?? "an unknown version"}: ${newerThanCli(old) ? `newer than this CLI (${PKG.version}): run \`qagaze upgrade\`` : `run \`qagaze update\` for the ${PKG.version} runtime and playbook`}`));
+  const ignored = ignoredByMistake(qaDir);
+  if (ignored) console.log(c.yellow(`  ${ignored}`));
+  if (created.includes("qa.config.json") && launcher && !commandFound(launcher, root)) console.log(c.yellow(`  "cli" in qa.config.json is \`${readJson(cfgPath)?.cli}\`: \`${launcher}\` isn't on your PATH`));
   if (args["link-agents"]) linkAgents(root);
   console.log(`
 Next (or ask your agent: "start QA": it works these out from the repo and asks you once):
@@ -71,6 +83,49 @@ Next (or ask your agent: "start QA": it works these out from the repo and asks y
   5. Ask your agent: "Start QA" (it follows qagaze/AGENTS.md).
   Check the setup any time with: qagaze doctor`);
   return 0;
+}
+
+/**
+ * What git must never pick up from the QA folder, as lines for the clone's own exclude file, which holds on every branch and
+ * worktree. qagaze/.gitignore is a tracked file: on a branch without it, `git add -A` would commit .env.qa and the reports.
+ * Returns { file, missing }, or null outside git.
+ */
+function localExcludes(qaDir) {
+  const file = git(["rev-parse", "--git-path", "info/exclude"], qaDir);
+  if (!file || git(["rev-parse", "--is-inside-work-tree"], qaDir) !== "true") return null;
+  const at = git(["rev-parse", "--show-prefix"], qaDir).replace(/[\\*?[]/g, "\\$&"); // "qagaze/", as a pattern
+  const p = path.resolve(qaDir, file);
+  const has = existsSync(p) ? readText(p).split(/\r?\n/) : [];
+  return { file: p, missing: [`/${at}.env.qa`, `/${at}reports/`].filter((l) => !has.includes(l)) };
+}
+
+/** Add what's missing there (init and update). A read-only .git (an agent's sandbox) is no reason to fail. */
+function excludeLocal(qaDir) {
+  const ex = localExcludes(qaDir);
+  if (!ex?.missing.length) return;
+  const shown = path.relative(process.cwd(), ex.file);
+  try {
+    mkdirSync(path.dirname(ex.file), { recursive: true });
+    const text = existsSync(ex.file) ? readFileSync(ex.file, "utf8") : "";
+    appendFileSync(ex.file, `${text && !text.endsWith("\n") ? "\n" : ""}# QAGaze's test secrets and run output, also on branches without its folder\n${ex.missing.join("\n")}\n`);
+    console.log(`  + ${ex.missing.join(", ")} in ${shown}`);
+  } catch (e) {
+    console.log(c.yellow(`  couldn't add ${ex.missing.join(" and ")} to ${shown} (${e.code}): add them yourself, so git ignores them on every branch`));
+  }
+}
+
+/** What to say when a pattern of the repo (`lib/`, `.env.*`) also keeps QAGaze's own files out of git, or null: a teammate's clone wouldn't have them. */
+function ignoredByMistake(qaDir) {
+  const at = path.basename(qaDir);
+  if (git(["check-ignore", at], path.dirname(qaDir))) return `git ignores the whole ${at}/ folder: your flows, scripts and the bug ledger stay on this machine. To share them, take it out of .gitignore`;
+  const files = git(["check-ignore", ...MANAGED, "qa.config.json", ".env.qa.example", VERSION_FILE], qaDir); // the ones git tracks don't count
+  return files && `git ignores ${files.split("\n").map((f) => `${at}/${f}`).join(", ")}: other clones won't have ${files.includes("\n") ? "them" : "it"}. Fix: in ${at}/.gitignore, add ${files.split("\n").map((f) => `\`!${f.replace(/^lib\/.*/, "lib/")}\``).join(" and ")}`;
+}
+
+/** Can a shell in `cwd` find the program a command line starts with? */
+function commandFound(line, cwd) {
+  const cmd = String(line).trim().split(/\s+/)[0];
+  return /[\\/]/.test(cmd) ? existsSync(path.resolve(cwd, cmd)) : which(cmd) !== null;
 }
 
 function linkAgents(root) {
@@ -103,88 +158,57 @@ function copyTree(from, to, shouldWrite) {
 
 export function cmdUpdate(argv) {
   const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log(`qagaze update\n\nRefresh the files QAGaze owns: ${MANAGED.join(", ")}\nRemoves lib/qa.js, the k6 runtime of QAGaze < 0.6.\nAdd the knowledge/ files this version expects (never overwriting); NOTES.md moves to knowledge/lessons.md.\nMoves ${OLD_QA_DIR_NAME}/ (the folder's name before 0.6) to ${QA_DIR_NAME}/: git mv inside a git repo, a plain rename\notherwise; refuses when both exist.`), 0;
-  const found = locateQaDir();
-  if (!found) findQaDir(); // throws: no QA folder
-  const root = path.dirname(found.qaDir);
-  const [oldDir, newDir] = [path.join(root, OLD_QA_DIR_NAME), path.join(root, QA_DIR_NAME)];
-  if (existsSync(oldDir) && existsSync(newDir))
-    throw new UsageError(`both ${OLD_QA_DIR_NAME}/ and ${QA_DIR_NAME}/ are in ${root}: move what you still need from ${OLD_QA_DIR_NAME}/ into ${QA_DIR_NAME}/, delete ${OLD_QA_DIR_NAME}/, then run \`qagaze update\` again`);
-  const qaDir = found.legacy ? moveLegacyFolder(root) : found.qaDir;
+  if (args.help) return console.log(`qagaze update\n\nRefresh the files QAGaze owns: ${MANAGED.join(", ")}\nand add the knowledge/ files this version expects (never overwriting), and .env.qa and reports/ to this\nclone's .git/info/exclude. Your flows, scripts and config stay as they are.`), 0;
+  const qaDir = findQaDir();
   const old = readQaVersion(qaDir) ?? "?";
+  if (newerThanCli(old))
+    throw new UsageError(`${QA_DIR_NAME}/ is from QAGaze ${old}, newer than this CLI (${PKG.version}): run \`qagaze upgrade\` instead. To take the folder back to ${PKG.version} for everyone, delete ${QA_DIR_NAME}/${VERSION_FILE} and update again`);
   for (const rel of MANAGED) {
     const src = rel === "lib/qa.mjs" ? RUNTIME : path.join(TEMPLATE_DIR, rel);
     mkdirSync(path.dirname(path.join(qaDir, rel)), { recursive: true });
     copyFileSync(src, path.join(qaDir, rel));
     console.log(`  ↻ ${rel}`);
   }
-  const legacyLib = path.join(qaDir, "lib", "qa.js");
-  if (existsSync(legacyLib)) {
-    rmSync(legacyLib);
-    console.log(`  - lib/qa.js (the k6 runtime; flow scripts import lib/qa.mjs now)`);
-  }
-  const migrated = migrateNotes(qaDir);
-  if (migrated) console.log(`  ${migrated.startsWith("NOTES.md →") ? "→" : c.yellow("!")} ${migrated}`);
   for (const rel of ensureKnowledge(qaDir, TEMPLATE_DIR)) console.log(`  + ${rel}`);
+  excludeLocal(qaDir);
   writeQaVersion(qaDir, PKG.version);
   console.log(`${c.green("✓")} QAGaze ${old} → ${PKG.version}`);
-  const legacy = listFlows(qaDir).filter((f) => f.state === "legacy-k6");
-  if (legacy.length) console.log(c.yellow(`\n${legacy.length} flow(s) still have only a k6 script (${legacy.map((f) => f.id).join(", ")}): QA runs skip them until they're rebuilt as scripts/<id>${SCRIPT_EXT} ("build scripts")`));
   return 0;
-}
-
-/**
- * Move <root>/qa-assist (the QA folder before QAGaze 0.6) to <root>/qagaze: `git mv` when git tracks it, so the
- * history follows; a plain rename otherwise (ignored files such as .env.qa and reports/ move along either way).
- * Then the pointers to the old name: the repo's AGENTS.md / CLAUDE.md line and the config's `cli`. Returns the new dir.
- */
-function moveLegacyFolder(root) {
-  const [oldDir, newDir] = [path.join(root, OLD_QA_DIR_NAME), path.join(root, QA_DIR_NAME)];
-  let how = "renamed";
-  if (git(["ls-files", "--", OLD_QA_DIR_NAME], root)) {
-    try {
-      execFileSync("git", ["mv", OLD_QA_DIR_NAME, QA_DIR_NAME], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
-      how = "git mv: commit the move";
-    } catch (e) {
-      console.log(c.yellow(`  ! git mv failed (${String(e.stderr ?? e.message).trim().split("\n")[0]}); renaming instead`));
-    }
-  }
-  if (existsSync(oldDir) && !existsSync(newDir)) renameSync(oldDir, newDir);
-  console.log(`  → ${OLD_QA_DIR_NAME}/ → ${QA_DIR_NAME}/ (${how})`);
-  for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-    const p = path.join(root, name);
-    const text = existsSync(p) ? readFileSync(p, "utf8") : "";
-    if (!text.includes(`${OLD_QA_DIR_NAME}/AGENTS.md`)) continue;
-    writeFileSync(p, text.replaceAll(`${OLD_QA_DIR_NAME}/AGENTS.md`, `${QA_DIR_NAME}/AGENTS.md`));
-    console.log(`  → ${name}: points at ${QA_DIR_NAME}/AGENTS.md`);
-  }
-  // `cli` as init or the template wrote it; anything the user set themselves is left alone.
-  const cfgPath = path.join(newDir, "qa.config.json");
-  const cfgText = readFileSync(cfgPath, "utf8");
-  const renamed = { [OLD_QA_DIR_NAME]: QA_DIR_NAME, [`npx -y github:sudipnext/${OLD_QA_DIR_NAME}`]: `npx -y github:sudipnext/${QA_DIR_NAME}` };
-  const next = cfgText.replace(/("cli"\s*:\s*)("(?:[^"\\]|\\.)*")/, (m, key, value) => (renamed[JSON.parse(value)] ? `${key}${JSON.stringify(renamed[JSON.parse(value)])}` : m));
-  if (next !== cfgText) {
-    writeFileSync(cfgPath, next);
-    console.log(`  → qa.config.json cli: ${JSON.parse(next).cli}`);
-  }
-  return newDir;
 }
 
 // ---------------------------------------------------------------- upgrade
 
-export function cmdUpgrade(argv) {
+export async function cmdUpgrade(argv) {
   const args = parseArgs(argv, { help: "bool" });
-  if (args.help) return console.log("qagaze upgrade\n\nUpdate the installed tool (git pull in its folder), then run `qagaze update` in each repo."), 0;
+  if (args.help) return console.log("qagaze upgrade\n\nUpdate the installed tool (git pull and npm install in its folder) and the agent skill where it's\ninstalled. It touches no repo: run `qagaze update` yourself in each one afterwards."), 0;
   if (!existsSync(path.join(PKG_ROOT, ".git"))) {
     console.log("this copy wasn't installed with install.sh; with npx you always get the latest version");
     return 0;
   }
-  execFileSync("git", ["-C", PKG_ROOT, "pull", "--ff-only"], { stdio: "inherit" });
+  try {
+    execFileSync("git", ["-C", PKG_ROOT, "pull", "--ff-only"], { stdio: "inherit" });
+  } catch {
+    console.error(c.red(`qagaze: git pull failed in ${PKG_ROOT} (git's message is above); nothing was upgraded`));
+    return 1;
+  }
   // The CLI runs flows with Playwright, a dependency: keep it in step with package.json.
   try {
     execFileSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund"], { cwd: PKG_ROOT, stdio: "inherit" });
   } catch {
     console.error(c.yellow(`npm install failed in ${PKG_ROOT}; run it there yourself, then \`qagaze doctor\``));
+  }
+  // The skill was copied into the agents' folders: refresh those copies, with the new CLI. Never add one.
+  const agents = Object.keys(SKILL_HOMES).filter((a) => existsSync(path.join(SKILL_HOMES[a], path.basename(SKILL_DIR))));
+  try {
+    if (agents.length) execFileSync(process.execPath, [path.join(PKG_ROOT, "bin", "qagaze.mjs"), "install-skill", "--agent", agents.join(",")], { stdio: "inherit" });
+  } catch {
+    console.error(c.yellow("the agent skill wasn't refreshed; run `qagaze install-skill`"));
+  }
+  // A new Playwright wants its own Chromium.
+  try {
+    await resolveBrowser({ browser: {} });
+  } catch (e) {
+    console.error(c.yellow(e.message));
   }
   const v = JSON.parse(readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).version;
   console.log(`${c.green("✓")} qagaze ${v} in ${PKG_ROOT}; run \`qagaze update\` in each repo to refresh ${MANAGED.join(", ")}`);
@@ -194,15 +218,17 @@ export function cmdUpgrade(argv) {
 // ---------------------------------------------------------------- new
 
 export function cmdNew(argv) {
-  const args = parseArgs(argv, { title: "string", help: "bool" });
+  const args = parseArgs(argv, { title: "string", help: "bool" }, { max: 1, hint: () => 'quote a title with spaces: --title "…"' });
   const id = args._[0];
   if (args.help || !id) return console.log("qagaze new <id> [--title \"…\"]\n\nCreate qagaze/flows/<id>.md from the template."), args.help ? 0 : 2;
   if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) throw new UsageError("flow id: lowercase letters, digits and dashes");
   const qaDir = findQaDir();
   const dst = path.join(qaDir, "flows", `${id}.md`);
   if (existsSync(dst)) throw new UsageError(`${path.relative(process.cwd(), dst)} already exists`);
-  const tpl = readFileSync(path.join(qaDir, "flows", "_template.md"), "utf8");
-  writeFileSync(dst, tpl.replace(/^id: .*$/m, `id: ${id}`).replace(/^title: .*$/m, `title: ${args.title ?? id.replace(/-/g, " ")}`));
+  const own = path.join(qaDir, "flows", "_template.md"); // someone may have tidied it away
+  const tpl = readText(existsSync(own) ? own : path.join(TEMPLATE_DIR, "flows", "_template.md"));
+  mkdirSync(path.dirname(dst), { recursive: true }); // git keeps no empty folders
+  writeFileSync(dst, tpl.replace(/^id: .*$/m, `id: ${id}`).replace(/^title: .*$/m, () => `title: ${args.title ?? id.replace(/-/g, " ")}`));
   console.log(`${c.green("✓")} ${path.relative(process.cwd(), dst)}`);
   return 0;
 }
@@ -212,67 +238,73 @@ export function cmdNew(argv) {
 /** `qagaze flows --disable <ids> [--reason]` / `--enable <ids>`: qa.config.json "disabled". */
 function toggleFlows(args) {
   const qaDir = findQaDir();
-  const ids = new Set(listFlows(qaDir).map((f) => f.id));
+  const flows = listFlows(qaDir);
+  const ids = new Set(flows.map((f) => f.id));
   const unknown = [...(args.disable ?? []), ...(args.enable ?? [])].filter((id) => !ids.has(id));
   if (unknown.length) throw new UsageError(`unknown flow id(s): ${unknown.join(", ")}`);
   const cfgPath = path.join(qaDir, "qa.config.json");
-  const disabled = { ...loadConfig(qaDir).disabled }; // a broken config is a usage error, not overwritten
-  const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
-  for (const id of args.disable ?? []) disabled[id] = args.reason ?? "";
+  const config = loadConfig(qaDir); // a broken config is a usage error, not overwritten
+  const disabled = { ...config.disabled };
+  // The reason is committed with the config.
+  const reason = scrubText(args.reason ?? "", secretValues(parseEnvFile(path.join(qaDir, ".env.qa")), config, { env: process.env, flows })).text;
+  const cfg = JSON.parse(readText(cfgPath));
+  for (const id of args.disable ?? []) disabled[id] = reason;
   for (const id of args.enable ?? []) delete disabled[id];
   if (Object.keys(disabled).length) cfg.disabled = disabled;
   else delete cfg.disabled;
-  writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
-  for (const id of args.disable ?? []) console.log(`${c.yellow("off")} ${id}${args.reason ? `: ${args.reason}` : ""}`);
+  writeFileSafe(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+  for (const id of args.disable ?? []) console.log(`${c.yellow("off")} ${id}${reason ? `: ${reason}` : ""}`);
   for (const id of args.enable ?? []) console.log(`${c.green("on")}  ${id}`);
   return 0;
 }
 
-export function cmdFlows(argv) {
-  const args = parseArgs(argv, { json: "bool", disable: "list", enable: "list", reason: "string", help: "bool" });
+export async function cmdFlows(argv) {
+  const args = parseArgs(argv, { json: "bool", disable: "list", enable: "list", reason: "string", help: "bool" }, { hint: () => "separate ids with commas: --disable <id>,<id>" });
   if (!args.help && (args.disable || args.enable)) return toggleFlows(args);
   if (args.reason !== undefined && !args.help) throw new UsageError("--reason goes with --disable <ids>");
-  if (args.help) return console.log(`qagaze flows [--json] · qagaze flows --disable <ids> [--reason "..."] · qagaze flows --enable <ids>\n\n--disable / --enable switch flows off and on for QA runs (qa.config.json "disabled"); building one with\n\`run --only <id>\` still works.\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), no-spec,\nlegacy-k6 (only a scripts/<id>${K6_EXT} from QAGaze < 0.6: QA runs skip it until it's rebuilt as\nscripts/<id>${SCRIPT_EXT}); then what the flow does to data (\`data:\` read, write or setup; write when it
-doesn't say), plus after, restart and timeout when set. When both files exist, the\n${SCRIPT_EXT} script is used and the ${K6_EXT} one is ignored.`), 0;
+  if (args.help) return console.log(`qagaze flows [--json] · qagaze flows --disable <ids> [--reason "..."] · qagaze flows --enable <ids>\n\n--disable / --enable switch flows off and on for QA runs (qa.config.json "disabled"); building one with\n\`run --only <id>\` still works.\n\nList flows in run order (\`after\`, ties by id) with their script state: ok, missing-script, stale,\nunstamped, drift (the script's steps no longer match the spec's numbered steps), edited (the script was\nchanged since its stamp), broken (Node can't parse the script; the line is named), no-spec; then what the flow does to data (\`data:\` read, write or setup; write\nwhen it doesn't say), plus after, restart and timeout when set.`), 0;
   const qaDir = findQaDir();
-  const flows = orderFlows(listFlows(qaDir));
+  const listed = listFlows(qaDir);
+  const broken = await syntaxErrors(listed);
+  const flows = orderFlows(listed).map((f) => (broken.has(f.id) ? { ...f, state: "broken" } : f));
   const disabled = loadConfig(qaDir).disabled;
   const rel = (p) => p && path.relative(qaDir, p);
-  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, data, restart, timeout, state, drift, spec, script, k6Script, ignoredK6 }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, data: data ?? null, disabled: disabled[id] ?? null, spec: rel(spec), script: rel(script), k6Script: rel(k6Script) ?? null, ignoredK6: rel(ignoredK6) ?? null })), null, 2)), 0;
+  if (args.json) return console.log(JSON.stringify(flows.map(({ id, title, tags, requires, after, data, restart, timeout, state, drift, spec, script }) => ({ id, title, tags, requires, after, restart, timeout, state, drift, syntaxError: broken.get(id) ?? null, data: data ?? null, disabled: switchedOff(disabled, id) ?? null, spec: rel(spec), script: rel(script) })), null, 2)), 0;
   if (!flows.length) return console.log("no flows yet: add qagaze/flows/<id>.md (qagaze new <id>)"), 0;
-  const tone = { ok: c.green, "missing-script": c.red, stale: c.yellow, unstamped: c.yellow, drift: c.yellow, "no-spec": c.dim, "legacy-k6": c.yellow };
+  const tone = { ok: c.green, "missing-script": c.red, broken: c.red, stale: c.yellow, unstamped: c.yellow, drift: c.yellow, edited: c.yellow, "no-spec": c.dim };
   const w = Math.max(...flows.map((f) => f.id.length));
   for (const f of flows) {
     const run = [f.after.length && `after ${f.after.join(", ")}`, f.restart && `restart ${f.restart}`, f.timeout && `timeout ${f.timeout}`].filter(Boolean).join(" · ");
-    const off = disabled[f.id] !== undefined ? c.yellow(` [disabled${disabled[f.id] ? `: ${disabled[f.id]}` : ""}]`) : "";
+    const why = switchedOff(disabled, f.id);
+    const off = why !== undefined ? c.yellow(` [disabled${why && `: ${why}`}]`) : "";
     console.log(`${f.id.padEnd(w)}  ${(tone[f.state] ?? String)(f.state.padEnd(14))} ${flowData(f).padEnd(5)}  ${c.dim(f.title)}${off}${f.tags.length ? c.dim(`  [${f.tags.join(", ")}]`) : ""}${run ? `  ${run}` : ""}`);
-    if (f.state === "drift") for (const p of f.drift) console.log(c.dim(`${" ".repeat(w)}    - ${p}`));
-    if (f.state === "legacy-k6") console.log(c.dim(`${" ".repeat(w)}    - ${LEGACY_K6_REASON}: QA runs skip it`));
-    if (f.ignoredK6) console.log(c.dim(`${" ".repeat(w)}    - ${rel(f.ignoredK6)} ignored: ${rel(f.script)} is used; delete the k6 file`));
+    for (const p of { drift: f.drift, broken: [broken.get(f.id)] }[f.state] ?? []) console.log(c.dim(`${" ".repeat(w)}    - ${p}`));
   }
   const todo = flows.filter((f) => f.state !== "ok" && f.state !== "no-spec");
   if (todo.length) console.log(c.dim(`\n${todo.length} flow(s) need a script written or refreshed; then run \`qagaze stamp <id>\``));
   return 0;
 }
 
-export function cmdStamp(argv) {
-  const args = parseArgs(argv, { all: "bool", help: "bool" });
+export async function cmdStamp(argv) {
+  const args = parseArgs(argv, { all: "bool", help: "bool" }, { max: Infinity });
   if (args.help || (!args.all && !args._.length))
     return console.log(`qagaze stamp <id…> | --all
 
-Mark scripts as written from the current version of their flow spec. Refuses (exit 1, listing why) when
+Mark scripts as written from the current version of their flow spec, and as they are now: one edited
+later is \`edited\`, and QA runs skip it until it's stamped again. Refuses (exit 1, listing why) when
 the script doesn't follow the spec's numbered steps: every spec step "N." must be exactly one
-step("N. …") in the script, in the spec's order; helper steps start with "setup:" or "0.". Works on
-scripts/<id>${SCRIPT_EXT} only: a k6 script from QAGaze < 0.6 (scripts/<id>${K6_EXT}) is refused with
-how to rewrite it.`), args.help ? 0 : 2;
+step("N. …") in the script, in the spec's order; helper steps start with "setup:" or "0.". Also refuses
+a script Node can't parse.`), args.help ? 0 : 2;
   const qaDir = findQaDir();
   const flows = listFlows(qaDir);
   const pick = args.all ? flows.filter((f) => f.script) : args._.map((id) => flows.find((f) => f.id === id) ?? (() => { throw new UsageError(`unknown flow ${id}`); })());
+  const broken = await syntaxErrors(pick);
   let refused = 0;
   for (const f of pick) {
-    if (f.state === "legacy-k6") {
+    const why = idProblem(f) ?? broken.get(f.id);
+    if (why) {
       refused++;
-      console.error(`${c.red("✗")} ${f.id}: not stamped: ${legacyK6Hint(f.id)}`);
+      console.error(`${c.red("✗")} ${f.id}: not stamped: ${why}`);
       continue;
     }
     if (f.script && f.drift.length) {
@@ -281,11 +313,8 @@ how to rewrite it.`), args.help ? 0 : 2;
       for (const p of f.drift) console.error(`    - ${p}`);
       continue;
     }
-    console.log(`${c.green("✓")} ${stampScript(f)}`);
-  }
-  if (args.all) {
-    const legacy = flows.filter((f) => f.state === "legacy-k6");
-    if (legacy.length) console.error(c.yellow(`not stamped: ${legacy.map((f) => f.id).join(", ")} (only a ${K6_EXT} script: rewrite it as scripts/<id>${SCRIPT_EXT}, then stamp it)`));
+    stampScript(f);
+    console.log(`${c.green("✓")} stamped ${f.id} (scripts/${path.basename(f.script)})`);
   }
   if (refused && pick.some((f) => f.drift.length))
     console.error(`\nOne step() per numbered spec step, titled with its number ("3. …") and in the spec's order; sub-checks go
@@ -309,30 +338,32 @@ export async function cmdDoctor(argv) {
   pw ? ok(`playwright ${pw}`) : fail(`Playwright doesn't resolve from ${PKG_ROOT}. Fix: npm install --omit=dev --prefix ${JSON.stringify(PKG_ROOT)}`);
 
   const qaDir = findQaDir(process.cwd(), { required: false });
-  if (!qaDir) {
-    fail("no qagaze/ in this repo: run `qagaze init`");
-    return 1;
-  }
   let config;
+  let configError;
   try {
-    config = withUrl(loadConfig(qaDir), args.url);
-    ok(`config ${path.relative(process.cwd(), path.join(qaDir, "qa.config.json"))}`);
+    if (qaDir) config = withUrl(loadConfig(qaDir), args.url);
   } catch (e) {
-    fail(e.message);
-    return 1;
+    configError = e.message;
   }
+  // Before the repo's own checks: a new machine without qagaze/ yet gets the command that installs a browser.
   try {
-    const browser = await resolveBrowser(config);
+    const browser = await resolveBrowser(config ?? { browser: {} });
     ok(`browser ${browser.path ?? (await playwrightChromium())} (${browser.from})`);
   } catch (e) {
     fail(e.message);
   }
+  if (!config) {
+    fail(configError ?? "no qagaze/ in this repo: run `qagaze init`");
+    return 1;
+  }
+  ok(`config ${path.relative(process.cwd(), path.join(qaDir, "qa.config.json"))}`);
+  if (config.cli && !commandFound(config.cli, path.dirname(qaDir))) warn(`"cli" in qa.config.json is \`${config.cli}\`, which isn't on your PATH: agents run that command (install QAGaze, or set it to \`npx -y github:sudipnext/qagaze\`)`);
 
-  if (existsSync(path.join(path.dirname(qaDir), OLD_QA_DIR_NAME))) warn(`${OLD_QA_DIR_NAME}/ (the old name) is still next to ${QA_DIR_NAME}/: QAGaze uses ${QA_DIR_NAME}/; move what you need over and delete ${OLD_QA_DIR_NAME}/`);
-  const ver = readQaVersion(qaDir);
-  ver === PKG.version ? ok(`runtime lib ${ver}`) : warn(`qagaze/lib is from ${ver ?? "an unknown version"}, CLI is ${PKG.version}: run \`qagaze update\``);
-  if (!existsSync(path.join(qaDir, "lib", "qa.mjs"))) warn("qagaze/lib/qa.mjs is missing (flow scripts import it): run `qagaze update`");
-  if (existsSync(path.join(qaDir, "lib", "qa.js"))) warn("qagaze/lib/qa.js is the k6 runtime from QAGaze < 0.6: run `qagaze update` (it removes it)");
+  const old = versionProblem(qaDir);
+  if (!existsSync(path.join(qaDir, "lib", "qa.mjs"))) fail("qagaze/lib/qa.mjs is missing, and every flow script imports it: run `qagaze update`");
+  else old ? warn(old) : ok(`runtime lib ${PKG.version}`);
+  const ignored = ignoredByMistake(qaDir);
+  if (ignored) warn(ignored);
 
   const envPath = path.join(qaDir, ".env.qa");
   const env = parseEnvFile(envPath);
@@ -348,42 +379,75 @@ export async function cmdDoctor(argv) {
     const d = displayCheck({ env: { ...process.env, ...env } });
     d.ok ? ok(`browser headed (${headedFrom}): ${d.message}`) : warn(`${d.message}. Fix: ${d.fix}`);
   }
-  const ignored = git(["check-ignore", "-q", envPath], qaDir) !== null;
-  if (git(["rev-parse", "--is-inside-work-tree"], qaDir) === "true" && !ignored) fail("qagaze/.env.qa is NOT gitignored");
+  const ex = localExcludes(qaDir);
+  const ignoredBy = git(["check-ignore", "-v", ".env.qa"], qaDir); // "<file>:<line>:<pattern>	<path>"; a .gitignore comes before info/exclude
+  if (ex && !ignoredBy) fail("qagaze/.env.qa is NOT gitignored");
+  else if (ex && /info\/exclude:\d/.test(ignoredBy)) fail("qagaze/.env.qa is NOT gitignored for the others: qagaze/.gitignore doesn't list it, only this clone's .git/info/exclude does");
+  if (ex?.missing.length) warn(`only qagaze/.gitignore keeps ${ex.missing.join(" and ")} out of git: on a branch without qagaze/, \`git add -A\` commits them. Fix: \`qagaze update\` (adds them to this clone's .git/info/exclude)`);
 
+  const flowErrors = [];
+  const check = (fn) => {
+    try {
+      return fn();
+    } catch (e) {
+      flowErrors.push(e.message);
+    }
+  };
+  const listed = listFlows(qaDir);
+  const flows = check(() => orderFlows(listed)) ?? listed;
+  const left = leftOutFlows(flows, { config, mode: config.mode, envFile: env });
+  for (const f of flows) if (f.restart === "before" && !left.has(f.id)) check(() => restartPlan(config, f.id));
   ok(`mode ${config.mode}: ${MODE_TEXT[config.mode]}`);
-  const risky = modeWarning(config.mode, config.app.baseUrl);
+  const risky = modeWarning(config.mode, config.app.baseUrl, flows.filter((f) => !left.has(f.id)));
   if (risky) warn(risky);
-  const up = await isUp(config.app.baseUrl, config.app.healthPath);
-  if (up) ok(`app is up at ${config.app.baseUrl}`);
-  else if (config.app.start) warn(`app not up at ${config.app.baseUrl}; \`qagaze run\` will start it with: ${config.app.start}`);
-  else if (config.urlOverride) fail(`app not up at ${config.app.baseUrl} (--url): is it running, and can this machine reach it?`);
-  else fail(`app not up at ${config.app.baseUrl} and qa.config.json has no app.start: start it yourself and pass --url <its URL>, or set app.start`);
-
-  const flows = listFlows(qaDir);
-  if (!flows.length) warn("no flows yet: add qagaze/flows/<id>.md");
+  const health = await appHealth(config.app);
+  const unknown = unknownCommand(config.app, qaDir);
+  if (health.up) ok(`app is up at ${config.app.baseUrl}`);
+  else if (config.app.start && (await listening(health.url))) fail(`app not up at ${health.problem}, but something uses that port already: \`${config.app.start}\` will probably fail beside it. Stop what runs there; if it's the app, wait until it's ready or set app.healthPath`);
+  else if (unknown) fail(`app not up at ${health.problem}, and \`qagaze run\` can't start it with \`${config.app.start}\`: the shell finds no \`${unknown}\``);
+  else if (config.app.start) warn(`app not up at ${health.problem}; \`qagaze run\` will start it with: ${config.app.start}`);
+  else if (config.urlOverride) fail(`app not up at ${health.problem} (--url): is it running, and can this machine reach it?`);
+  else fail(`app not up at ${health.problem} and qa.config.json has no app.start: start it yourself and pass --url <its URL>, or set app.start`);
+  if (health.warning) warn(health.warning);
   try {
-    orderFlows(flows);
-    // With --url QAGaze can't restart the app: `run --url` skips those flows (said below).
-    if (!config.urlOverride) for (const f of flows) if (f.restart === "before") restartPlan(config, f.id);
+    checkAppCwd(config, qaDir);
   } catch (e) {
     fail(e.message);
   }
+
+  if (!flows.length) warn("no flows yet: add qagaze/flows/<id>.md");
+  flowErrors.forEach(fail);
+  const broken = await syntaxErrors(flows);
   for (const f of flows) {
-    const missing = f.requires.filter((k) => !env[k] && !process.env[k]);
-    const off = config.disabled[f.id];
-    const leftOut = off !== undefined ? `switched off${off ? `: ${off}` : ""} (qagaze flows --enable ${f.id})` : modeBlocker(config.mode, f) ?? (config.urlOverride && f.restart === "before" ? "restart: before, which QAGaze can't do with --url" : null);
-    if (f.state === "ok" && leftOut) warn(`flow ${f.id}: runs skip it: ${leftOut}`);
-    else if (f.state === "ok" && !missing.length) ok(`flow ${f.id}`);
+    const out = left.get(f.id);
+    if (broken.has(f.id) && (!out || out.kind === "unbuilt")) (out ? warn : fail)(`flow ${f.id}: ${broken.get(f.id)}`);
+    else if (!out) ok(`flow ${f.id}`);
+    else if (out.kind !== "unbuilt") warn(`flow ${f.id}: runs skip it: ${out.why}`);
     else if (f.state === "missing-script") warn(`flow ${f.id}: no script yet (scripts/${f.id}${SCRIPT_EXT})`);
     else if (f.state === "drift") warn(`flow ${f.id}: script drift (its steps don't match the spec's: \`qagaze flows\` lists why)`);
-    else if (f.state === "legacy-k6") warn(`flow ${f.id}: ${LEGACY_K6_REASON} (QA runs skip it): ${legacyK6Hint(f.id)}`);
-    else if (f.state !== "ok") warn(`flow ${f.id}: script ${f.state}`);
-    if (f.ignoredK6) warn(`flow ${f.id}: scripts/${path.basename(f.ignoredK6)} is ignored (scripts/${path.basename(f.script)} is used); delete it`);
-    if (missing.length) warn(`flow ${f.id}: needs ${missing.join(", ")} in .env.qa (it will skip)`);
+    else if (f.state === "edited") warn(`flow ${f.id}: script edited since its stamp: check that it still does what the spec says, then \`qagaze stamp ${shq(f.id)}\``);
+    else warn(`flow ${f.id}: script ${f.state}`);
+    const missing = missingEnv(f, env);
+    if (missing.length && out?.kind !== "env") warn(`flow ${f.id}: no value for ${missing.join(", ")} (.env.qa or the shell): it will skip`);
   }
   console.log(bad ? c.red(`\nQAGaze: ${bad} problem(s)`) : c.green("\nQAGaze: ready"));
   return bad ? 1 : 0;
+}
+
+/** Does anything take connections at this URL's port? */
+const listening = (url) =>
+  new Promise((resolve) => {
+    const { hostname, port, protocol } = new URL(url);
+    const s = net.connect({ host: hostname.replace(/^\[|\]$/g, ""), port: Number(port) || (protocol === "https:" ? 443 : 80), timeout: 3000 });
+    const end = (yes) => () => (s.destroy(), resolve(yes));
+    s.on("connect", end(true)).on("error", end(false)).on("timeout", end(false));
+  });
+
+/** The first word of app.start when the shell that runs it knows no such program or builtin, else null. Only a plain word is looked at, not `PORT=1 npm start`. */
+function unknownCommand({ start, cwd }, qaDir) {
+  const word = start.trim().split(/\s+/)[0];
+  if (process.platform === "win32" || !/^[\w./+-]+$/.test(word)) return null;
+  return spawnSync("/bin/sh", ["-c", 'command -v "$0"', word], { cwd: path.resolve(qaDir, cwd) }).status ? word : null;
 }
 
 // ---------------------------------------------------------------- install-skill
@@ -409,18 +473,18 @@ Copy the QAGaze skill into each agent's skills folder (default: every agent whos
         return SKILL_HOMES[a];
       });
   if (!targets.length) throw new UsageError("no agent folders found (~/.claude, ~/.codex, ~/.hermes, ~/.agents); pass --agent");
+  let failed = 0;
   for (const t of targets) {
     const dst = path.join(t, path.basename(SKILL_DIR));
-    mkdirSync(dst, { recursive: true });
-    cpSync(SKILL_DIR, dst, { recursive: true });
-    console.log(`${c.green("✓")} ${dst}`);
-    // The skill was `qa-assist` before 0.6: drop that copy so the agent doesn't see two. Only ours (by its name).
-    const old = path.join(t, OLD_QA_DIR_NAME);
-    const oldSkill = path.join(old, "SKILL.md");
-    if (existsSync(oldSkill) && /^name:\s*["']?qa-assist["']?\s*$/m.test(readFileSync(oldSkill, "utf8"))) {
-      rmSync(old, { recursive: true, force: true });
-      console.log(`  removed ${old} (the skill's old name)`);
+    try {
+      mkdirSync(dst, { recursive: true });
+      const real = realpathSync(dst); // may be a link: into someone's dotfiles, or to this very folder
+      if (real !== realpathSync(SKILL_DIR)) cpSync(SKILL_DIR, real, { recursive: true });
+      console.log(`${c.green("✓")} ${dst}`);
+    } catch (e) {
+      failed++; // the other agents still get it
+      console.error(`${c.red("✗")} ${dst}: ${e.message}`);
     }
   }
-  return 0;
+  return failed ? 1 : 0;
 }
