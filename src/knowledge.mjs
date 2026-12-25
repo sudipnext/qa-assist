@@ -319,22 +319,37 @@ export function loadBugs(qaDir, { archived = false } = {}) {
  */
 export function withLedger(qaDir, fn) {
   const lock = path.join(qaDir, "knowledge", ".lock"); // a folder: only one command can make it, and git doesn't see it
-  mkdirSync(path.dirname(lock), { recursive: true });
-  for (;;) {
+  const claim = `${lock}-old`;
+  const take = (dir) => {
     try {
-      mkdirSync(lock);
-      break;
+      mkdirSync(dir);
+      return true;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
+      return false;
     }
-    const since = statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
-    if (Math.abs(Date.now() - since) > 10_000) rmSync(lock, { recursive: true, force: true }); // left by a command that was killed: none takes that long
-    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+  };
+  const isOld = (dir) => Math.abs(Date.now() - (statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())) > 10_000;
+  const remove = (dir) => rmSync(dir, { recursive: true, force: true });
+  mkdirSync(path.dirname(lock), { recursive: true });
+  while (!take(lock)) {
+    // Older than any command takes: left by one that was killed. Of those that wait, only the one that makes the claim removes
+    // it, and looks again first: by now it can be the new lock of a command that was faster.
+    if (isOld(lock) && take(claim)) {
+      try {
+        if (isOld(lock)) remove(lock);
+      } finally {
+        remove(claim);
+      }
+      continue;
+    }
+    if (isOld(claim)) remove(claim); // killed while it had the claim
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
   }
   try {
     return fn();
   } finally {
-    rmSync(lock, { recursive: true, force: true });
+    remove(lock);
   }
 }
 
